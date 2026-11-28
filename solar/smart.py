@@ -298,7 +298,7 @@ def build_plan(p, now, price_slots, pv_slots, batt, load_profile, pv_profile, ca
 
 # --------------------------------------------------------------------------
 def safety_checks(cfg, vals, static, st, prices, price_at, pv_slots, pv_at, stat_days, clock, now,
-                  fault, budget_ok, own_charge):
+                  fault, budget_ok, own_charge, extern_busy=""):
     """Alle Voraussetzungen für eine Netzladung. Liefert Liste (Bezeichnung, ok, Hinweis).
     Rein funktional – wird auch in den automatischen Tests geprüft."""
     p = cfg["smart"]
@@ -335,6 +335,7 @@ def safety_checks(cfg, vals, static, st, prices, price_at, pv_slots, pv_at, stat
     zw = vals.get("st_zwang")
     add("Kein manuelles Zwangsladen aktiv", not zw or own_charge, "" if (not zw or own_charge) else "manuell gestartet")
     add("Schreib-Budget nicht erschöpft", budget_ok, "" if budget_ok else "zu viele Befehle – Störung")
+    add("Keine Lastspitzen-Entladung aktiv", not extern_busy, extern_busy or "")
     return out
 
 
@@ -368,6 +369,7 @@ class SmartCharger(threading.Thread):
         self.sim_note = ""
         self.cmds = deque(maxlen=200)
         self._io = threading.RLock()        # Start/Stopp nie gleichzeitig
+        self.blocker = lambda: ""           # z. B. laufende Lastspitzen-Entladung
         self._wake = threading.Event()
         self._stop_ev = threading.Event()
         self._next_price = 0
@@ -625,7 +627,8 @@ class SmartCharger(threading.Thread):
             prices, pv = list(self.prices), list(self.pv)
         own = self.active
         self.checks = safety_checks(cfg, vals, static, st, prices, self.price_at, pv, self.pv_at,
-                                    self.stats.days_with_data(), CLOCK, now, self.fault, self.budget_ok(now), own)
+                                    self.stats.days_with_data(), CLOCK, now, self.fault, self.budget_ok(now), own,
+                                    self.blocker())
         failed = [n for n, ok, _i in self.checks if not ok]
 
         # Hängengebliebene Ladung aus einem früheren Lauf / Wechselrichter hat beendet
@@ -730,6 +733,8 @@ class SmartCharger(threading.Thread):
                 reason = "Zwangsladen/-entladen läuft bereits"
             if not reason and not self.budget_ok(now):
                 reason = "Schreib-Budget erschöpft"
+            if not reason and self.blocker():
+                reason = self.blocker()
         return {"moeglich": reason is None, "grund": reason or "", "laeuft": running,
                 "bis": self.manual_until if running else 0, "leistung_w": power,
                 "minuten": SCHNELL_MIN, "max_soc": SCHNELL_MAX_SOC}

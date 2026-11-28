@@ -3,9 +3,9 @@
 Technische Notizen für die Weiterentwicklung.
 
 ## Aufbau
-- **Keine Fremdpakete.** Modbus-TCP-Client (`solar/modbus.py`) und MQTT-3.1.1-Client (`solar/mqtt.py`, nur QoS 0 senden) sind selbst geschrieben. Dadurch baut PyInstaller ohne Zusatzoptionen und das Programm läuft auch auf Routern/Raspberry Pi mit nacktem `python3`.
+- **Keine Fremdpakete.** Modbus-TCP-Client (`solar/modbus.py`) und MQTT-3.1.1-Client (`solar/mqtt.py`, sendet QoS 0, empfängt abonnierte Topics QoS 0/1) sind selbst geschrieben. Dadurch baut PyInstaller ohne Zusatzoptionen und das Programm läuft auch auf Routern/Raspberry Pi mit nacktem `python3`.
 - Webserver: `http.server.ThreadingHTTPServer` auf `0.0.0.0`. Portwechsel: neuer Server startet, alter wird nach 1,5 s beendet, die Seite leitet um.
-- Threads: `InverterPoller` (Modbus), `MqttPublisher` (Verbindung + Ping), Webserver.
+- Threads: `InverterPoller` (Modbus), `MqttPublisher` (Verbindung, Ping, Empfang), `SmartCharger`, `PeakShaver`, Webserver. Der Watchdog in `main()` startet beendete Threads neu.
 - Nach jedem erfolgreichen Lesezyklus ruft der Poller `on_new_values()` in `app.py` auf → MQTT.
 
 ## Verbindungsverhalten (ab v1.1.0)
@@ -37,6 +37,16 @@ Technische Notizen für die Weiterentwicklung.
 - Webserver: POST nur mit `Content-Type: application/json` und passendem `Origin` (CSRF).
 - PIN-Regeln: Freigeben, Einspeisebegrenzung freigeben, PIN ändern → aktuelle PIN; Smart-Laden scharf → PIN; Ausschalten/Probebetrieb → ohne PIN.
 - Tests: `tests/test_sicherheit.py` (Unit, u. a. 2000 Zufallsszenarien – fand einen echten Fehler: Netzladung konnte über den Ziel-SOC gehen, wenn eine frühere Viertelstunde nachträglich belegt wurde; behoben durch harte Begrenzung in der Simulation), `tests/test_integration.py` (Programm + Simulator). In GitHub Actions Pflicht vor dem Build.
+
+## Lastspitzen abfangen (ab v1.5.0)
+- `solar/lastspitze.py`: `SensorStore` (letzte Werte der Verbraucher-Sensoren aus MQTT; ein unbrauchbarer Wert setzt den Zeitstempel NICHT neu → Sensor veraltet), `target_power()` und `peak_checks()` rein funktional, `PeakShaver`-Thread (Takt 2 s).
+- Hintergrund beim Auftraggeber: Huawei-Zähler misst nur den Haushaltszweig, Wärmepumpe hat eigenen Zähler in Kaskade (Messkonzept 8). Der Wechselrichter sieht die WP also nie → Zwangsentladen (47100 = 2) mit geregelter Leistung.
+- Regelung: `P = min(W − Reserve − (netz_leistung + akku_leistung), W − Reserve, max_leistung, akku_max_entladen)`, auf 100 W abgerundet. Start erst ab 500 W Bedarf, Stopp erst nach ≥ max(Verzögerung, 30 s) unter 200 W (kein Flattern). Nachführen bei ≥ 400 W Abweichung, frühestens alle 30 s. Auftrag max. 10 min, wird vor Ablauf verlängert.
+- Nach Höchstdauer `exhausted` bis der Verbraucher einmal unter Schwelle − Hysterese fiel.
+- Gegenseitige Sperre: `smart.blocker()` meldet laufendes Abfangen (Smart-Laden, Schnellaktion); `_handle_control` lehnt `zwang_start` ab; `PeakShaver` startet nicht bei `smart.active` oder fremdem Zwangsladen. Schreiben unter `smart._io`.
+- Budget 20/h, 120/Tag → Störung. Zustand in `daten/lastspitze_zustand.json`; nach Absturz wird beim nächsten Start gestoppt (Prüfungen schlagen bis zur Verbindung fehl → Stopp-Versuch).
+- APIs: `GET/POST /api/lastspitze` (scharf nur mit PIN und freigegebener Steuerung), `POST /api/lastspitze/quittieren`, `POST /api/verbraucher` (bei scharfer Funktion mit PIN; danach `mqtt.reload()` → neu abonnieren).
+- Tests: `tests/test_lastspitze.py` (u. a. 20.000 Zufallsfälle: P nie > W − Reserve), Integrationstests 9c/9d über `tools/mini_broker.py`.
 
 ## Kein stilles Neuverbinden (ab v1.4.1)
 - `ModbusTcpClient._transact()` verbindet NICHT mehr selbst neu (wirft „Nicht verbunden“). Jeder Verbindungsaufbau läuft über `InverterPoller._loop_once()`, das danach die Gerätedaten (SN) neu liest.
@@ -76,3 +86,4 @@ Getestet wurde mit `tools/huawei_simulator.py` (mit/ohne Akku und Zähler, Ausse
 - Ob alle Blöcke in einem Rutsch gelesen werden können (SDongle-Firmware-abhängig). Falls nicht, greift die Einzel-Lese-Logik.
 - Vorzeichen/Einheiten der Zählerregister bei einphasigem Zähler (DDSU666-H).
 - Register 37022 (Akkutemperatur) bezieht sich nur auf Akku-Einheit 1.
+- Lastspitzen: Reaktionszeit des Wechselrichters auf geänderte Zwangsentladeleistung und Verhalten beim wiederholten Verlängern; Vorzeichen von `netz_leistung` am echten Zähler (+ = Einspeisung angenommen).

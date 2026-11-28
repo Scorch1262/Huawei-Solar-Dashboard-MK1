@@ -29,10 +29,11 @@ from solar.mqtt import MqttPublisher, test_broker
 from solar.registers import REGISTERS, DERIVED, STATIC_GROUPS, ARBEITSMODUS, EINSPEISE_MODUS
 from solar.internet import ZONEN, FetchError, geocode
 from solar.smart import SmartCharger, Stats
+from solar.lastspitze import MAX_SENSORS, PeakShaver, SensorStore
 from solar.webui import PAGE
 
 APP_NAME = "Huawei-Solar-Dashboard-MK1"
-APP_VERSION = "1.4.1"
+APP_VERSION = "1.5.0"
 
 
 def base_dir():
@@ -48,6 +49,7 @@ HISTORY_PATH = os.path.join(DATA_DIR, "verlauf.json")
 LOGFILE_PATH = os.path.join(DATA_DIR, "protokoll.log")
 STATS_PATH = os.path.join(DATA_DIR, "statistik.json")
 SMART_STATE_PATH = os.path.join(DATA_DIR, "smart_zustand.json")
+PEAK_STATE_PATH = os.path.join(DATA_DIR, "lastspitze_zustand.json")
 CONFIG_VERSION = 2
 
 DEFAULT_CONFIG = {
@@ -65,6 +67,10 @@ DEFAULT_CONFIG = {
               "wirkungsgrad_pct": 85, "grundlast_w": 500, "prognose": "wetter", "kalibrierung": True,
               "probebetrieb": True},
     "system": {"standby_verhindern": True},
+    "verbraucher": [],          # [{"name", "topic", "json_pfad", "faktor"}] – max. 4
+    "lastspitze": {"aktiv": False, "probebetrieb": True, "sensor": 0, "schwelle_w": 2500,
+                   "hysterese_w": 800, "min_soc": 20, "max_leistung_w": 5000, "reserve_w": 300,
+                   "verzoegerung_s": 20, "max_alter_s": 60, "max_dauer_min": 40},
     "config_version": CONFIG_VERSION,
 }
 
@@ -93,12 +99,18 @@ RULES = {
     ("smart", "ausrichtung"): (float, -180, 180), ("smart", "wirkungsgrad_pct"): (float, 30, 110),
     ("smart", "grundlast_w"): (float, 0, 10000), ("smart", "prognose"): (str, 1, 20),
     ("smart", "kalibrierung"): (bool, 0, 0), ("smart", "probebetrieb"): (bool, 0, 0),
+    ("lastspitze", "aktiv"): (bool, 0, 0), ("lastspitze", "probebetrieb"): (bool, 0, 0),
+    ("lastspitze", "sensor"): (int, 0, MAX_SENSORS - 1), ("lastspitze", "schwelle_w"): (float, 300, 20000),
+    ("lastspitze", "hysterese_w"): (float, 0, 5000), ("lastspitze", "min_soc"): (float, 10, 95),
+    ("lastspitze", "max_leistung_w"): (float, 300, 20000), ("lastspitze", "reserve_w"): (float, 0, 2000),
+    ("lastspitze", "verzoegerung_s"): (float, 0, 300), ("lastspitze", "max_alter_s"): (float, 10, 600),
+    ("lastspitze", "max_dauer_min"): (float, 5, 240),
 }
 LABELS = {
     "web": "Webseite", "wechselrichter": "Wechselrichter", "mqtt": "MQTT",
-    "steuerung": "Steuerung", "system": "System", "smart": "Smart-Laden",
+    "steuerung": "Steuerung", "system": "System", "smart": "Smart-Laden", "lastspitze": "Lastspitzen",
 }
-SECTIONS = ("web", "wechselrichter", "mqtt", "steuerung", "system", "smart")
+SECTIONS = ("web", "wechselrichter", "mqtt", "steuerung", "system", "smart", "lastspitze")
 
 # --------------------------------------------------------------------------
 # Protokoll
@@ -163,6 +175,8 @@ def windows_setup():
             if event in (0, 1, 2, 5, 6):
                 log("Programm wird beendet – laufende Netzladung wird gestoppt")
                 try:
+                    if peak is not None:
+                        peak.shutdown()
                     if smart is not None:
                         smart.shutdown()
                     if history is not None:
@@ -201,10 +215,40 @@ def merge(dst, src):
     if not isinstance(src, dict):
         return
     for k, v in src.items():
+        if k == "verbraucher":
+            dst[k] = v
+            continue
         if k in dst and isinstance(dst[k], dict) and isinstance(v, dict):
             merge(dst[k], v)
         elif k in dst:
             dst[k] = v
+
+
+def validate_verbraucher(lst):
+    """Liefert (bereinigte Liste, True) oder (Fehlertext, False)."""
+    if lst is None:
+        return [], True
+    if not isinstance(lst, list) or len(lst) > MAX_SENSORS:
+        return f"höchstens {MAX_SENSORS} Sensoren", False
+    out = []
+    for n, s in enumerate(lst, 1):
+        if not isinstance(s, dict):
+            return f"Sensor {n} ungültig", False
+        name = str(s.get("name") or "").strip()[:40]
+        topic = str(s.get("topic") or "").strip()
+        pfad = str(s.get("json_pfad") or "").strip()
+        if not topic or len(topic) > 200 or any(c in topic for c in "#+"):
+            return f"Sensor {n}: Topic fehlt oder enthält # bzw. +", False
+        if len(pfad) > 100:
+            return f"Sensor {n}: JSON-Pfad zu lang", False
+        try:
+            faktor = float(s.get("faktor", 1))
+        except (TypeError, ValueError):
+            return f"Sensor {n}: Faktor ist keine Zahl", False
+        if faktor == 0 or not -1000 <= faktor <= 1000:
+            return f"Sensor {n}: Faktor muss zwischen -1000 und 1000 liegen (nicht 0)", False
+        out.append({"name": name or f"Sensor {n}", "topic": topic, "json_pfad": pfad, "faktor": faktor})
+    return out, True
 
 
 def load_config():
@@ -265,6 +309,8 @@ def validate(cfg):
     out = copy.deepcopy(cfg)
     errors = []
     for (sec, key), (typ, lo, hi) in RULES.items():
+        if not isinstance(out.get(sec), dict):
+            out[sec] = copy.deepcopy(DEFAULT_CONFIG[sec])
         val = out.get(sec, {}).get(key)
         default = DEFAULT_CONFIG[sec][key]
         try:
@@ -300,6 +346,16 @@ def validate(cfg):
         errors.append("MQTT → Basis-Topic darf weder leer sein noch # oder + enthalten")
         t = DEFAULT_CONFIG["mqtt"]["basis_topic"]
     out["mqtt"]["basis_topic"] = t
+    vb, ok_vb = validate_verbraucher(out.get("verbraucher"))
+    if not ok_vb:
+        errors.append("Verbraucher-Sensoren: " + vb)
+        out["verbraucher"] = []
+    else:
+        out["verbraucher"] = vb
+    ls = out["lastspitze"]
+    if ls["hysterese_w"] >= ls["schwelle_w"]:
+        errors.append("Lastspitzen → Hysterese muss kleiner als die Schwelle sein")
+        ls["hysterese_w"] = min(DEFAULT_CONFIG["lastspitze"]["hysterese_w"], ls["schwelle_w"] / 2)
     stg = out["steuerung"]
     if stg["aktiv"] and len(stg["pin"]) < 4:
         errors.append("Steuerung → für die Steuerung ist eine PIN mit mindestens 4 Zeichen Pflicht")
@@ -324,6 +380,8 @@ history = None
 poller = None
 mqtt = None
 smart = None
+peak = None
+sensors = None
 stats = None
 
 META = []
@@ -355,6 +413,15 @@ def on_new_values(values, static):
             if key != "zaehler_status":
                 continue
         items.append((topic, val))
+    if peak is not None:
+        try:
+            lp = get_config()["lastspitze"]
+            items.extend([("lastspitze/funktion", bool(lp["aktiv"])), ("lastspitze/probebetrieb", bool(lp["probebetrieb"])),
+                          ("lastspitze/entlaedt", bool(peak.active)),
+                          ("lastspitze/leistung_w", peak.cmd_power if peak.active else 0),
+                          ("lastspitze/status", peak.status), ("lastspitze/stoerung", peak.fault or "keine")])
+        except Exception as e:  # noqa: BLE001
+            log(f"Lastspitzen MQTT: {e}")
     if smart is not None:
         try:
             items.extend(smart.mqtt_items())
@@ -422,6 +489,7 @@ class Handler(BaseHTTPRequestHandler):
                 "mqtt": dict(mqtt.state, aktiv=cfg["mqtt"]["aktiv"]),
                 "basis_topic": cfg["mqtt"]["basis_topic"],
                 "schnellladen": smart.quick_state(),
+                "lastspitze": {"aktiv_entladen": peak.active, "leistung_w": peak.cmd_power if peak.active else 0},
                 "steuerung": {"aktiv": cfg["steuerung"]["aktiv"], "pin": bool(cfg["steuerung"]["pin"]),
                               "sperre": write_guard(cfg, static, st),
                               "einspeisung_erlaubt": cfg["steuerung"]["einspeisung_erlaubt"],
@@ -454,6 +522,11 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, {"config": cfg, "datei": CONFIG_PATH,
                                     "erkannt": {"modell": static.get("modell"), "seriennummer": static.get("seriennummer"),
                                                 "modell_ok": model_ok(static.get("modell")), "verbunden": st["verbunden"]}})
+        if p == "/api/lastspitze":
+            cfg = get_config()
+            return self._send(200, {"zustand": peak.snapshot(), "einstellungen": cfg["lastspitze"],
+                                    "verbraucher": cfg["verbraucher"], "steuerung_aktiv": cfg["steuerung"]["aktiv"],
+                                    "pin": bool(cfg["steuerung"]["pin"]), "mqtt_aktiv": cfg["mqtt"]["aktiv"]})
         if p == "/api/smart":
             cfg = get_config()
             return self._send(200, {"zustand": smart.snapshot(), "einstellungen": cfg["smart"],
@@ -502,6 +575,12 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, _smart_preview(data))
         if p == "/api/smart":
             return self._send(200, _smart_save(self, data))
+        if p == "/api/lastspitze":
+            return self._send(200, _peak_save(self, data))
+        if p == "/api/lastspitze/quittieren":
+            return self._send(200, _peak_ack(self, data))
+        if p == "/api/verbraucher":
+            return self._send(200, _sensors_save(self, data))
         if p == "/api/schnellladen":
             return self._send(200, _quick(self, data))
         if p == "/api/smart/quittieren":
@@ -654,6 +733,8 @@ def _handle_control(handler, data):
     params = data.get("werte") if isinstance(data.get("werte"), dict) else {}
     if smart.active and action.startswith("zwang"):
         return {"ok": False, "fehler": "Smart-Laden steuert gerade das Zwangsladen – erst die Automatik ausschalten"}
+    if peak is not None and peak.active and action == "zwang_start":
+        return {"ok": False, "fehler": "Gerade wird eine Lastspitze abgefangen – bitte warten oder die Funktion ausschalten"}
     try:
         text, writes = plan(action, params, values)
     except ControlError as e:
@@ -751,6 +832,79 @@ def _quick(handler, data):
     return {"ok": True, "zustand": smart.quick_state()}
 
 
+def _peak_scharf(c):
+    return c["lastspitze"]["aktiv"] and not c["lastspitze"]["probebetrieb"]
+
+
+def _peak_save(handler, data):
+    """Scharf schalten (an + Probebetrieb aus) und Änderungen im scharfen Zustand nur mit PIN."""
+    global CONFIG
+    cfg = get_config()
+    new = copy.deepcopy(cfg)
+    if isinstance(data.get("lastspitze"), dict):
+        for k, v in data["lastspitze"].items():
+            if ("lastspitze", k) in RULES:
+                new["lastspitze"][k] = v
+    ok, err, cleaned = validate(new)
+    if not ok:
+        return {"ok": False, "fehler": err}
+    if _peak_scharf(cleaned):
+        if not cfg["steuerung"]["aktiv"]:
+            return {"ok": False, "fehler": "Steuerung ist gesperrt – unter Einstellungen → Steuerung freigeben "
+                                          "(oder Probebetrieb einschalten)"}
+        res = check_pin(str(data.get("pin") or ""), cfg["steuerung"]["pin"], handler.client_address[0])
+        if res:
+            return res
+    old = cfg["lastspitze"]
+    with _cfg_lock:
+        CONFIG = cleaned
+    save_config()
+    who = handler.client_address[0]
+    if (old["aktiv"], old["probebetrieb"]) != (cleaned["lastspitze"]["aktiv"], cleaned["lastspitze"]["probebetrieb"]):
+        mode = ("aus" if not cleaned["lastspitze"]["aktiv"] else
+                ("PROBEBETRIEB" if cleaned["lastspitze"]["probebetrieb"] else "SCHARF"))
+        log(f"Lastspitzen von {who}: {mode}")
+    else:
+        log(f"Lastspitzen: Einstellungen geändert von {who}")
+    peak.poke()
+    return {"ok": True}
+
+
+def _peak_ack(handler, data):
+    cfg = get_config()
+    if cfg["steuerung"]["pin"]:
+        res = check_pin(str(data.get("pin") or ""), cfg["steuerung"]["pin"], handler.client_address[0])
+        if res:
+            return res
+    log(f"Lastspitzen: Störung quittiert von {handler.client_address[0]}")
+    peak.acknowledge()
+    return {"ok": True}
+
+
+def _sensors_save(handler, data):
+    """Sensoren ändern. Ist die Lastspitzen-Funktion scharf, nur mit PIN (sie hängt davon ab)."""
+    global CONFIG
+    cfg = get_config()
+    new = copy.deepcopy(cfg)
+    new["verbraucher"] = data.get("verbraucher")
+    ok, err, cleaned = validate(new)
+    if not ok:
+        return {"ok": False, "fehler": err}
+    if _peak_scharf(cfg):
+        res = check_pin(str(data.get("pin") or ""), cfg["steuerung"]["pin"], handler.client_address[0])
+        if res:
+            return res
+    with _cfg_lock:
+        CONFIG = cleaned
+    save_config()
+    sensors.reset()
+    log(f"Verbraucher-Sensoren geändert von {handler.client_address[0]}: "
+        + (", ".join(f"{s['name']} ({s['topic']})" for s in cleaned["verbraucher"]) or "keine"))
+    mqtt.reload()               # neu abonnieren
+    peak.poke()
+    return {"ok": True}
+
+
 def _smart_ack(handler, data):
     cfg = get_config()
     if cfg["steuerung"]["pin"]:
@@ -823,7 +977,7 @@ START_TIME = time.time()
 
 
 def main():
-    global history, poller, mqtt, smart, stats
+    global history, poller, mqtt, smart, stats, peak, sensors
     os.makedirs(DATA_DIR, exist_ok=True)
     threading.Thread(target=_log_writer, daemon=True, name="Protokoll").start()
     log(f"{APP_NAME} v{APP_VERSION} startet")
@@ -832,15 +986,20 @@ def main():
     log(f"Einstellungen: {CONFIG_PATH}")
     history = History(HISTORY_PATH)
     poller = InverterPoller(get_config, history, log)
-    mqtt = MqttPublisher(get_config, log)
+    sensors = SensorStore(get_config)
+    mqtt = MqttPublisher(get_config, log, subscriptions=sensors.topics, on_message=sensors.on_message)
     stats = Stats(STATS_PATH)
     smart = SmartCharger(get_config, poller, stats, log, SMART_STATE_PATH)
+    peak = PeakShaver(get_config, poller, sensors, lambda: bool(mqtt.state.get("verbunden")), smart, log,
+                      PEAK_STATE_PATH)
+    smart.blocker = lambda: "Lastspitze wird gerade abgefangen" if peak.active else ""
     history.price_fn = lambda: smart.price_ct_at(time.time())
     poller.listeners.append(smart.on_values)
     poller.listeners.append(on_new_values)
     mqtt.start()
     poller.start()
     smart.start()
+    peak.start()
 
     port = get_config()["web"]["port"]
     try:
@@ -871,14 +1030,22 @@ def main():
                 poller.listeners = old.listeners
                 poller.start()
                 smart.poller = poller
+                peak.poller = poller
             if not smart.is_alive():
                 log("Smart-Laden-Thread war beendet – wird neu gestartet")
                 smart = SmartCharger(get_config, poller, stats, log, SMART_STATE_PATH)
                 poller.listeners[0] = smart.on_values
+                smart.blocker = lambda: "Lastspitze wird gerade abgefangen" if peak.active else ""
                 smart.start()
+                peak.smart = smart
+            if not peak.is_alive():
+                log("Lastspitzen-Thread war beendet – wird neu gestartet")
+                peak = PeakShaver(get_config, poller, sensors, lambda: bool(mqtt.state.get("verbunden")), smart, log,
+                                  PEAK_STATE_PATH)
+                peak.start()
             if not mqtt.is_alive():
                 log("MQTT-Thread war beendet – wird neu gestartet")
-                mqtt = MqttPublisher(get_config, log)
+                mqtt = MqttPublisher(get_config, log, subscriptions=sensors.topics, on_message=sensors.on_message)
                 mqtt.start()
     except KeyboardInterrupt:
         log("Beende …")
@@ -886,6 +1053,11 @@ def main():
         history.save()
         stats.save()
         smart.stop()
+        peak.stop()
+        try:
+            peak.shutdown()             # eigene Entladung beenden
+        except Exception as e:  # noqa: BLE001
+            log(f"Lastspitzen beim Beenden: {e}")
         try:
             smart.shutdown()            # eigene Netzladung beenden, Einstellung zurücksetzen
         except Exception as e:  # noqa: BLE001

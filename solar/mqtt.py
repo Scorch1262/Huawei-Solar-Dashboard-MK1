@@ -102,6 +102,23 @@ class MqttConnection:
             self.sock.sendall(pkt)
             self.last_tx = time.time()
 
+    def subscribe(self, topics, packet_id=1):
+        """Abonniert Topics mit QoS 0."""
+        body = struct.pack(">H", packet_id)
+        for t in topics:
+            body += _enc_str(t) + b"\x00"
+        pkt = b"\x82" + _enc_len(len(body)) + body
+        with self.lock:
+            if not self.sock:
+                raise MqttError("nicht verbunden")
+            self.sock.sendall(pkt)
+            self.last_tx = time.time()
+
+    def puback(self, packet_id):
+        with self.lock:
+            if self.sock:
+                self.sock.sendall(b"\x40\x02" + struct.pack(">H", packet_id))
+
     def ping(self):
         with self.lock:
             if self.sock:
@@ -125,10 +142,12 @@ class MqttConnection:
 class MqttPublisher(threading.Thread):
     """Hält die Verbindung zum Broker und veröffentlicht die Werte."""
 
-    def __init__(self, cfg_getter, log):
+    def __init__(self, cfg_getter, log, subscriptions=None, on_message=None):
         super().__init__(daemon=True, name="MQTT")
         self.cfg_getter = cfg_getter
         self.log = log
+        self.subscriptions = subscriptions or (lambda: [])     # -> Liste von Topics
+        self.on_message = on_message                            # (topic, payload_bytes)
         self.conn = None
         self.state = {"verbunden": False, "fehler": "", "gesendet": 0, "letzte_sendung": 0}
         self._stop = threading.Event()
@@ -165,6 +184,10 @@ class MqttPublisher(threading.Thread):
                                            keepalive=60, will_topic=self._status_topic())
                 self.conn.connect()
                 self.conn.publish(self._status_topic(), "online", retain=True)
+                subs = [t for t in self.subscriptions() if t]
+                if subs:
+                    self.conn.subscribe(subs)
+                    self.log(f"MQTT abonniert: {', '.join(subs)}")
                 with self._lock:
                     self._last_sent = {}
                 self.state.update(verbunden=True, fehler="")
@@ -192,11 +215,26 @@ class MqttPublisher(threading.Thread):
         """Hält die Verbindung (Ping, Erkennen eines Abbruchs)."""
         sock = self.conn.sock
         sock.settimeout(0.2)
+        buf = b""
         while not self._stop.is_set() and not self._reload.is_set():
             try:
-                data = sock.recv(256)
+                data = sock.recv(65536)
                 if data == b"":
                     raise MqttError("Broker hat die Verbindung getrennt")
+                buf += data
+                if len(buf) > 2_000_000:
+                    raise MqttError("Empfangspuffer übergelaufen")
+                packets, buf = parse_packets(buf)
+                for head, body in packets:
+                    if head >> 4 == 3:                     # PUBLISH
+                        topic, payload, qos, pid = parse_publish(head, body)
+                        if qos == 1 and pid is not None:
+                            self.conn.puback(pid)
+                        if self.on_message:
+                            try:
+                                self.on_message(topic, payload)
+                            except Exception as e:  # noqa: BLE001
+                                self.log(f"MQTT-Nachricht {topic}: {e}")
             except socket.timeout:
                 pass
             if self._has_pending.is_set():
@@ -261,6 +299,48 @@ class MqttPublisher(threading.Thread):
             n += 1
         self.state["gesendet"] += n
         self.state["letzte_sendung"] = now
+
+
+def parse_packets(buf):
+    """Zerlegt den Empfangspuffer in vollständige MQTT-Pakete.
+    Liefert (liste von (kopf_byte, rumpf), rest)."""
+    out = []
+    i = 0
+    while True:
+        if len(buf) - i < 2:
+            break
+        mult, length, j = 1, 0, i + 1
+        ok = False
+        for _ in range(4):
+            if j >= len(buf):
+                break
+            b = buf[j]
+            length += (b & 0x7F) * mult
+            mult *= 128
+            j += 1
+            if not b & 0x80:
+                ok = True
+                break
+        else:
+            raise MqttError("Ungültige Paketlänge vom Broker")
+        if not ok or len(buf) - j < length:
+            break
+        out.append((buf[i], buf[j:j + length]))
+        i = j + length
+    return out, buf[i:]
+
+
+def parse_publish(head, body):
+    """PUBLISH-Paket -> (topic, payload_bytes, qos, packet_id)."""
+    qos = (head >> 1) & 0x03
+    tl = struct.unpack(">H", body[:2])[0]
+    topic = body[2:2 + tl].decode("utf-8", "replace")
+    pos = 2 + tl
+    pid = None
+    if qos:
+        pid = struct.unpack(">H", body[pos:pos + 2])[0]
+        pos += 2
+    return topic, body[pos:], qos, pid
 
 
 def test_broker(host, port, user, password, client_id):

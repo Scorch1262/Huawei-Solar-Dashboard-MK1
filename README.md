@@ -250,12 +250,41 @@ Zusätzliche MQTT-Topics: `strompreis/aktuell_ct`, `strompreis/boerse_ct`, `stro
 
 ## Schnellaktion: 30 min aus dem Netz laden
 
-Unter *Einstellungen → Schnellaktion* startet ein Knopfdruck (mit PIN) eine Netzladung für **30 Minuten** – mit der Ladeleistung aus „Smart-Laden“, begrenzt auf das Akku-Maximum.
+Im Reiter *Steuerung → Schnellaktion* startet ein Knopfdruck (mit PIN) eine Netzladung für **30 Minuten** – mit der Ladeleistung aus „Smart-Laden“, begrenzt auf das Akku-Maximum.
 
 - Der Knopf ist **ausgegraut ab 80 % Ladezustand** sowie bei gesperrter Steuerung, Störung, laufendem Zwangsladen oder wenn die Automatik gerade lädt. Der Grund steht daneben. Das Programm prüft die 80-%-Grenze auch selbst, nicht nur die Oberfläche.
 - Die Ladung **endet automatisch bei 80 %** oder nach 30 Minuten (im Wechselrichter, auch ohne Programm).
 - Es gelten dieselben Sicherungen wie beim Smart-Laden: bestätigte Anlage, Rücklese-Prüfung, „Laden aus dem Netz“ wird danach zurückgesetzt.
 - Die Smart-Laden-Automatik pausiert währenddessen. **Stoppen** geht jederzeit ohne PIN.
+
+## Lastspitzen abfangen (z. B. Heizstab der Wärmepumpe)
+
+![Lastspitzen abfangen](docs/lastspitzen.png)
+
+Ein großer Verbraucher, der den Huawei-Zähler nicht durchläuft (z. B. eine Wärmepumpe mit eigenem Zähler), wird über einen **MQTT-Leistungssensor** eingebunden. Überschreitet er eine Schwelle – etwa wenn der Heizstab 10–20 min mit 3–5 kW zuheizt –, entlädt sich der Akku in dieser Zeit ins Hausnetz und senkt so die Spitze aus dem Stromnetz.
+
+**Einrichten**
+1. *Einstellungen → Verbraucher-Sensoren (MQTT)*: bis zu 4 Sensoren mit Name, Topic, JSON-Feld (leer bei reiner Zahl, sonst z. B. `apower` oder `ENERGY.Power`) und Faktor (1 = W, 1000 = kW). Der aktuelle Wert erscheint direkt daneben. Verwendet wird der Broker aus dem Abschnitt MQTT.
+2. *Steuerung → Lastspitzen abfangen*: Sensor wählen, Schieberegler einstellen, erst im **Probebetrieb** beobachten (rechnet und protokolliert nur), dann Probebetrieb aus → Übernehmen (mit PIN).
+
+| Regler | Bedeutung | Standard |
+|---|---|---|
+| Schwelle | ab dieser Verbraucherleistung abfangen | 2.500 W |
+| Hysterese | beenden erst unter Schwelle − Hysterese | 800 W |
+| Verzögerung | so lange muss die Grenze über-/unterschritten sein (Anlaufspitzen ignorieren) | 20 s |
+| Mindest-Ladezustand | darunter wird nie dafür entladen (Start erst ab Mindest-SOC + 2 %) | 20 % |
+| Höchste Entladeleistung | obere Grenze | 5.000 W |
+| Reserve | so viel weniger als der Verbraucher zieht wird abgegeben | 300 W |
+| Höchstdauer je Spitze | danach Schluss, bis der Verbraucher einmal unter die Schwelle fiel | 40 min |
+| Sensor gilt als ausgefallen nach | ohne neuen Wert → sofort Stopp | 60 s |
+
+**Wie die Leistung geregelt wird:** Ohne Akku würde am Huawei-Zähler `Netzleistung + Akkuleistung` fließen (PV-Überschuss oder Bezug des Haushalts). Der Akku gibt so viel ab, dass dort höchstens **Verbraucherleistung − Reserve** hinausgeht – und nie mehr als der Verbraucher selbst, die eingestellte Höchstleistung oder das Akku-Maximum. Deckt schon der PV-Überschuss den Verbraucher, wird nicht (weiter) entladen. Die Leistung wird nachgeführt, sobald sie um mehr als 400 W abweicht.
+
+**Sicherungen:** Entladen nur, wenn alle Prüfungen erfüllt sind (Funktion an, freigegebene Steuerung und bestätigte Anlage, MQTT verbunden, Sensorwert aktuell und plausibel, Akku erkannt, SOC über Mindest-SOC, Huawei-Zähler liefert Werte, keine Netzladung, kein manuelles Zwangsladen, Schreib-Budget). Fällt eine weg, wird sofort gestoppt. Jeder Auftrag läuft im Wechselrichter höchstens 10 min und endet dort auch ohne Programm. Smart-Laden, Schnellaktion und manuelles Zwangsladen sind währenddessen gesperrt. Zu viele Befehle (20/h) führen zu einer Störung, die quittiert werden muss. Der Entladeschluss-SOC des Wechselrichters gilt zusätzlich immer.
+
+**Zum Messkonzept:** Ist der Wärmepumpenzähler dem Haushaltszähler nachgelagert (Kaskade, z. B. Messkonzept 8), läuft der Akkustrom über den Wärmepumpenzähler und wird dort als Wärmepumpenstrom gezählt. Der Nutzen liegt dann in der geringeren Spitze aus dem Netz und im Preisunterschied der Tarife – ob und wie sich das rechnet, hängt vom eigenen Tarif und Messkonzept ab und sollte im Zweifel mit dem Messstellenbetreiber geklärt werden.
+
+MQTT-Topics: `lastspitze/funktion`, `lastspitze/probebetrieb`, `lastspitze/entlaedt`, `lastspitze/leistung_w`, `lastspitze/status`, `lastspitze/stoerung`.
 
 ## Verlaufsdiagramm
 
@@ -327,17 +356,20 @@ Im Dashboard dann `127.0.0.1`, Port `5502`, Unit-ID `1` eintragen.
 | `solar/control.py` | Steuerbefehle (Prüfung, Schreiben, Rücklesen) |
 | `solar/internet.py` | Abruf Strompreis, PV-Prognose, Ortssuche |
 | `solar/smart.py` | Smart-Laden: Statistik, Planer, Ausführung |
+| `solar/lastspitze.py` | Verbraucher-Sensoren und Lastspitzen abfangen |
 | `solar/webui.py` | Webseite |
 | `tools/` | Simulator, Linux-Dienstvorlage |
 | `docs/` | Screenshots für die README |
 | `tests/` | automatische Sicherheits- und Integrationstests |
 | `tools/dienste_nachbau.py` | Nachbau der Internetdienste für Tests |
+| `tools/mini_broker.py` | einfacher MQTT-Broker für Tests (`python tools/mini_broker.py 1883`) |
 | `.github/workflows/build-exe.yml` | Build der Windows-exe und Release |
 | `config.json` | wird beim ersten Start neben der exe angelegt |
 | `daten/verlauf.json` | Verlauf der letzten 48 h |
 | `daten/protokoll.log` | Protokoll (max. 1 MB, danach `.1`) |
 | `daten/statistik.json` | Stundenwerte Verbrauch/PV/Prognose (21 Tage) |
 | `daten/smart_zustand.json` | laufende Netzladung / zurückzusetzende Einstellung / Störung |
+| `daten/lastspitze_zustand.json` | laufende Lastspitzen-Entladung / Störung |
 
 ## Build per GitHub Actions
 

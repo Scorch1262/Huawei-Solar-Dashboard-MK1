@@ -17,6 +17,8 @@ import urllib.error
 import urllib.request
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+sys.path.insert(0, os.path.join(ROOT, "tools"))
+from mini_broker import MiniBroker  # noqa: E402
 PY = sys.executable
 SN = "HV2399999999"
 PIN = "4711"
@@ -37,6 +39,7 @@ class Integration(unittest.TestCase):
         cls.web, cls.mb, cls.dienst = free_port(), free_port(), free_port()
         cls.procs = []
         cls.logs = []
+        cls.broker = MiniBroker().start()
         cls.mock = cls.start([PY, os.path.join(ROOT, "tools", "dienste_nachbau.py"), str(cls.dienst), "--kein-pv"], "dienste")
         cls.sim = cls.start_sim()
         app_dir = os.path.join(cls.tmp, "app")
@@ -44,6 +47,7 @@ class Integration(unittest.TestCase):
         with open(os.path.join(app_dir, "config.json"), "w", encoding="utf-8") as f:
             json.dump({"web": {"port": cls.web},
                        "wechselrichter": {"host": "127.0.0.1", "port": cls.mb, "intervall_s": 3, "verbindungs_pause_s": 0.2},
+                       "mqtt": {"aktiv": True, "host": "127.0.0.1", "port": cls.broker.port},
                        "smart": {"ort_name": "Test", "lat": 51.5, "lon": 7.5, "preis_max_ct": 10, "ziel_soc": 95},
                        "config_version": 2}, f)
         env = dict(os.environ)
@@ -66,6 +70,7 @@ class Integration(unittest.TestCase):
             except subprocess.TimeoutExpired:
                 p.kill()
         cls.app_log.close()
+        cls.broker.stop()
         for f in cls.logs:
             f.close()
         if not os.environ.get("HSD_TEST_BEHALTEN"):
@@ -297,6 +302,58 @@ class Integration(unittest.TestCase):
         _, r = self.post("/api/schnellladen", {"aktion": "start", "pin": PIN})
         self.assertFalse(r["ok"], "ab 80 % muss das Programm selbst ablehnen")
         self.assertEqual(self.writes(), [], "ab 80 % darf nichts geschrieben werden")
+
+    # ------------------------------------------------------------------ Lastspitzen
+    def peak(self):
+        return self.get("/api/lastspitze")["zustand"]
+
+    def test_9c_lastspitze_abfangen(self):
+        self.restart_sim("--soc", "60")
+        self.wait(lambda: self.connected_sn() == SN, 90, "Gerät")
+        _, r = self.post("/api/verbraucher", {"verbraucher": [{"name": "WP innen", "topic": "test/wp/innen",
+                                                               "json_pfad": "apower", "faktor": 1}]})
+        self.assertTrue(r["ok"], r)
+        self.wait(lambda: self.broker.publish("test/wp/innen", '{"apower": 800}') or
+                  self.peak()["sensor_w"] == 800, 30, "Sensorwert über MQTT")
+        # Probebetrieb: rechnet, schreibt nie
+        _, r = self.post("/api/lastspitze", {"lastspitze": {"aktiv": True, "probebetrieb": True, "verzoegerung_s": 0,
+                                                            "max_alter_s": 15}})
+        self.assertTrue(r["ok"], r)
+        self.wait(lambda: self.broker.publish("test/wp/innen", '{"apower": 9000}') or
+                  self.peak()["status"].startswith("Probebetrieb: würde"), 40, "Probebetrieb-Entscheidung")
+        self.assertEqual(self.writes(), [])
+        # scharf nur mit PIN
+        _, r = self.post("/api/lastspitze", {"lastspitze": {"probebetrieb": False}, "pin": "0000"})
+        self.assertFalse(r["ok"])
+        self.assertEqual(self.get("/api/lastspitze")["einstellungen"]["probebetrieb"], True)
+        _, r = self.post("/api/lastspitze", {"lastspitze": {"probebetrieb": False}, "pin": PIN})
+        self.assertTrue(r["ok"], r)
+        self.wait(lambda: self.broker.publish("test/wp/innen", '{"apower": 9000}') or
+                  any("47100 = [2]" in x for x in self.writes()), 40, "Entladen gestartet")
+        w = self.writes()
+        p = [x for x in w if "47249" in x][0]
+        power = int(p.rsplit("[", 1)[1].split("]")[0].split(",")[1])
+        self.assertGreater(power, 0)
+        self.assertLessEqual(power, 9000 - 300, "nie mehr als Verbraucher minus Reserve")
+        self.assertTrue(self.peak()["aktiv_entladen"])
+        # Smart-/Schnellladen ist während des Entladens gesperrt
+        self.assertFalse(self.get("/api/data")["schnellladen"]["moeglich"])
+        # Verbraucher fällt ab -> Stopp
+        self.wait(lambda: self.broker.publish("test/wp/innen", '{"apower": 300}') or
+                  any("47100 = [0]" in x for x in self.writes()), 40, "Entladen beendet")
+        self.assertFalse(self.peak()["aktiv_entladen"])
+
+    def test_9d_lastspitze_sensor_ausfall_stoppt(self):
+        n0 = len(self.writes())
+        self.wait(lambda: self.broker.publish("test/wp/innen", '{"apower": 9000}') or
+                  sum("47100 = [2]" in x for x in self.writes()[n0:]) > 0, 90, "Entladen gestartet")
+        # Sensor schweigt -> nach max_alter_s (15 s) muss gestoppt werden
+        t0 = time.time()
+        self.wait(lambda: any("47100 = [0]" in x for x in self.writes()[n0:]), 40, "Stopp bei Sensorausfall")
+        self.assertLess(time.time() - t0, 35)
+        self.assertIn("Sensorwert", self.peak()["status"])
+        _, r = self.post("/api/lastspitze", {"lastspitze": {"aktiv": False}})
+        self.assertTrue(r["ok"], r)
 
 
 if __name__ == "__main__":

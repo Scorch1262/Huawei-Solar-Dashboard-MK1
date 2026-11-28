@@ -59,7 +59,7 @@ jobs:
         run: python -m pip install --upgrade pip pyinstaller
 
       - name: Syntax prüfen
-        run: python -m py_compile app.py solar/registers.py solar/modbus.py solar/inverter.py solar/mqtt.py solar/control.py solar/internet.py solar/smart.py solar/webui.py
+        run: python -m py_compile app.py solar/registers.py solar/modbus.py solar/inverter.py solar/mqtt.py solar/control.py solar/internet.py solar/smart.py solar/lastspitze.py solar/webui.py tools/mini_broker.py
 
       - name: EXE bauen
         run: >
@@ -76,7 +76,7 @@ jobs:
           mkdir -p "out/$PKG/daten" "out/$PKG/tools" "out/$PKG/docs"
           cp dist/Huawei-Solar-Dashboard-MK1.exe "out/$PKG/"
           cp README.md config.beispiel.json "out/$PKG/"
-          cp tools/huawei_simulator.py "out/$PKG/tools/"
+          cp tools/huawei_simulator.py tools/mini_broker.py "out/$PKG/tools/"
           cp docs/*.png "out/$PKG/docs/"
           echo "Hier legt das Programm den Verlauf (verlauf.json) ab." > "out/$PKG/daten/LIESMICH.txt"
           cd out && 7z a "../$PKG.zip" "$PKG" > /dev/null

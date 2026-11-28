@@ -33,7 +33,6 @@
   },
   "smart": {
     "aktiv": false,
-    "preis_min_ct": -20,
     "preis_max_ct": 10,
     "ziel_soc": 80,
     "ladeleistung_w": 3000,
@@ -56,6 +55,20 @@
   },
   "system": {
     "standby_verhindern": true
+  },
+  "verbraucher": [],
+  "lastspitze": {
+    "aktiv": false,
+    "probebetrieb": true,
+    "sensor": 0,
+    "schwelle_w": 2500,
+    "hysterese_w": 800,
+    "min_soc": 20,
+    "max_leistung_w": 5000,
+    "reserve_w": 300,
+    "verzoegerung_s": 20,
+    "max_alter_s": 60,
+    "max_dauer_min": 40
   },
   "config_version": 2
 }

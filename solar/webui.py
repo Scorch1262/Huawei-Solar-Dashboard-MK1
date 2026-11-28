@@ -159,6 +159,17 @@ canvas{display:block;width:100%;height:100%}
 /* Smart-Laden */
 .smgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:14px;margin-top:14px}
 .sl{padding:9px 0 11px;border-bottom:1px solid rgba(38,49,59,.6)}
+.pkk{background:var(--bg2);border:1px solid var(--line);padding:10px 12px;display:flex;flex-direction:column;gap:3px}
+.pkk span{font-size:10.5px;letter-spacing:.12em;text-transform:uppercase;color:var(--dim)}
+.pkk b{font-family:var(--mono);font-size:22px;font-weight:500;color:var(--text,#e6edf3)}
+.pkk small{font-size:11px;color:var(--mute)}
+.vbt{width:100%;border-collapse:collapse;font-size:12.5px}
+.vbt td,.vbt th{padding:5px 6px 5px 0;text-align:left;vertical-align:middle}
+.vbt th{font-size:10.5px;letter-spacing:.1em;text-transform:uppercase;color:var(--dim);font-weight:500}
+.vbt input,#pk_sensor{width:100%;background:var(--bg2);border:1px solid var(--line2);padding:6px 8px;font-family:var(--mono);
+  font-size:12.5px;outline:none;color:var(--txt)}
+.vbt input:focus,#pk_sensor:focus{border-color:var(--amber)}
+.vbt input::placeholder{color:var(--mute);opacity:.6}
 .sl:last-child{border-bottom:0}
 .sl .lab{display:flex;justify-content:space-between;align-items:baseline;font-size:12.5px;margin-bottom:8px;gap:10px}
 .sl .lab b{font-family:var(--mono);font-weight:500;color:var(--amber);white-space:nowrap}
@@ -363,6 +374,46 @@ input[type=range]:disabled{opacity:.4;cursor:not-allowed}
 <section class="view" id="v-ctl">
   <div class="lock" id="ctlLock" style="display:none">Die Steuerung ist gesperrt.<br>
     Unter <a href="#set" onclick="document.querySelector('.tab[data-v=set]').click();return false">Einstellungen → Steuerung</a> kann sie freigegeben werden (optional mit PIN).</div>
+    <div class="panel" style="margin-bottom:14px"><div class="ph"><b>Schnellaktion</b><span class="r" id="qBadge"></span></div><div class="pb">
+    <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap">
+      <button class="btn pri" id="qStart" style="padding:10px 16px;font-size:12.5px" disabled>30 min aus dem Netz laden</button>
+      <button class="btn warn" id="qStop" style="display:none">Stoppen</button>
+      <span class="msg" id="qInfo"></span>
+    </div>
+    <div class="note">Lädt den Akku 30 Minuten aus dem Netz – mit der Ladeleistung aus „Smart-Laden“ und höchstens bis 80 %. Ab 80 % Ladezustand ist der Knopf gesperrt.
+      Die Smart-Laden-Automatik pausiert währenddessen. „Laden aus dem Netz“ wird danach wieder zurückgesetzt. Stoppen geht jederzeit ohne PIN.</div>
+    <div class="res" id="qRes"></div>
+  </div></div>
+  <div class="panel" style="margin-bottom:14px" id="pkPanel"><div class="ph"><b>Lastspitzen abfangen</b><span class="r"><span class="prev" id="pkPrev" style="display:none">Vorschau – noch nicht übernommen</span> <span id="pkBadge"></span></span></div>
+    <div class="pb" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;padding-bottom:4px">
+      <div class="pkk"><span>Verbraucher jetzt</span><b id="pkW">–</b><small id="pkWS"></small></div>
+      <div class="pkk"><span>Akku entlädt dafür</span><b id="pkP">–</b><small id="pkPS"></small></div>
+      <div class="pkk"><span>Ladezustand</span><b id="pkSoc">–</b><small id="pkSocS"></small></div>
+    </div>
+    <div class="pb" style="display:flex;gap:18px;align-items:center;flex-wrap:wrap">
+      <label class="sw"><input type="checkbox" id="pk_aktiv"><i></i>Lastspitzen abfangen</label>
+      <label class="sw"><input type="checkbox" id="pk_probebetrieb"><i></i>Probebetrieb (nur rechnen, nichts schreiben)</label>
+      <div class="status" id="pkStatus" style="flex:1;min-width:220px">–</div>
+      <button class="btn pri" id="pkSave">Übernehmen</button><button class="btn" id="pkReset">Verwerfen</button>
+    </div>
+    <div class="pb" id="pkFault" style="display:none;padding-top:0"><div class="banner" style="display:block;margin:0 0 10px" id="pkFaultTxt"></div>
+      <button class="btn warn" id="pkAck">Störung quittieren</button></div>
+    <div class="pb" style="padding-top:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:0 28px">
+      <div>
+        <div class="sl"><div class="lab"><span>Sensor<small>MQTT-Sensor des Verbrauchers – anlegen unter Einstellungen → Verbraucher-Sensoren</small></span></div>
+          <select id="pk_sensor" style="width:100%"></select></div>
+        <div id="pkSlA"></div>
+      </div>
+      <div id="pkSlB"></div>
+    </div>
+    <div class="pb" style="padding-top:0"><details><summary style="cursor:pointer;color:var(--dim);font-size:12px;letter-spacing:.1em;text-transform:uppercase">Sicherheitsprüfungen <span id="pkChkSum"></span></summary>
+      <div id="pkChecks" style="margin-top:10px;font-family:var(--mono);font-size:12px;line-height:1.9"></div></details>
+      <div class="note">Liegt der Verbraucher länger als die Verzögerung über der Schwelle, entlädt sich der Akku ins Hausnetz (Zwangsentladen).
+        Die Leistung wird laufend so geregelt, dass am Huawei-Zähler höchstens <i>Verbraucherleistung − Reserve</i> hinausgeht – also nie mehr, als der Verbraucher gerade zieht, und kein Akkustrom ins öffentliche Netz.
+        Gestoppt wird, sobald der Verbraucher wieder unter <i>Schwelle − Hysterese</i> fällt, der Ladezustand den Mindest-SOC erreicht, der Sensor keine aktuellen Werte mehr liefert oder eine andere Prüfung wegfällt.
+        Jeder Auftrag läuft im Wechselrichter höchstens 10 min und endet dann von selbst.</div>
+      <div class="res" id="pkMsg"></div></div>
+  </div>
   <div class="ctl" id="ctlBox">
     <div class="panel"><div class="ph"><b>Akku-Betriebsart</b><span class="r" id="ctModeCur"></span></div><div class="pb">
       <div class="row"><div class="rl">Arbeitsmodus</div>
@@ -428,16 +479,6 @@ input[type=range]:disabled{opacity:.4;cursor:not-allowed}
 <!-- ================= Einstellungen ================= -->
 <section class="view" id="v-set">
   <div class="grid" style="gap:14px">
-    <div class="panel"><div class="ph"><b>Schnellaktion</b><span class="r" id="qBadge"></span></div><div class="pb">
-      <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap">
-        <button class="btn pri" id="qStart" style="padding:10px 16px;font-size:12.5px" disabled>30 min aus dem Netz laden</button>
-        <button class="btn warn" id="qStop" style="display:none">Stoppen</button>
-        <span class="msg" id="qInfo"></span>
-      </div>
-      <div class="note">Lädt den Akku 30 Minuten aus dem Netz – mit der Ladeleistung aus „Smart-Laden“ und höchstens bis 80 %. Ab 80 % Ladezustand ist der Knopf gesperrt.
-        Die Smart-Laden-Automatik pausiert währenddessen. „Laden aus dem Netz“ wird danach wieder zurückgesetzt. Stoppen geht jederzeit ohne PIN.</div>
-      <div class="res" id="qRes"></div>
-    </div></div>
     <div class="panel"><div class="ph"><b>Wechselrichter (Modbus TCP)</b></div><div class="pb">
       <div class="form">
         <div class="f"><label>IP-Adresse / Hostname</label><input type="text" id="c_wr_host" placeholder="z. B. 192.168.200.50"><div class="h">SDongle oder Wechselrichter im Heimnetz</div></div>
@@ -465,6 +506,15 @@ input[type=range]:disabled{opacity:.4;cursor:not-allowed}
         <div class="f"><label class="chk"><input type="checkbox" id="c_mq_json_topic"> Zusätzlich alles als JSON (…/json)</label></div>
       </div>
       <div class="acts"><button class="btn" id="btnTestMq">Broker testen</button><span class="msg" id="msgMq"></span></div>
+    </div></div>
+
+    <div class="panel"><div class="ph"><b>Verbraucher-Sensoren (MQTT)</b><span class="r" id="vbState"></span></div><div class="pb">
+      <div class="note" style="margin:0 0 10px">Leistungssensoren großer Verbraucher (z. B. Wärmepumpe innen/außen), die ihre Werte per MQTT senden – z. B. Shelly, Tasmota, bitShake.
+        <b>JSON-Feld</b>: leer, wenn die Nachricht nur eine Zahl ist, sonst der Pfad zum Wert, z. B. <code>apower</code> oder <code>ENERGY.Power</code>.
+        <b>Faktor</b>: 1 für Watt, 1000 für kW. Es wird der gleiche Broker wie oben verwendet.</div>
+      <table class="vbt"><thead><tr><th style="width:18%">Name</th><th>Topic</th><th style="width:18%">JSON-Feld</th><th style="width:9%">Faktor</th><th style="width:16%">Wert jetzt</th><th style="width:30px"></th></tr></thead>
+        <tbody id="vbRows"></tbody></table>
+      <div class="acts"><button class="btn" id="vbAdd">+ Sensor</button><button class="btn pri" id="vbSave">Sensoren speichern</button><span class="msg" id="vbMsg"></span></div>
     </div></div>
 
     <div class="panel"><div class="ph"><b>Steuerung</b><span class="r" id="stState"></span></div><div class="pb">
@@ -726,6 +776,13 @@ $('mOk').onclick=async()=>{
     if(j.pin_falsch){ $('mMsg').textContent='PIN falsch'; $('mMsg').className='msg err'; $('mOk').disabled=false; $('mPin').select(); return; }
     $('modal').classList.remove('on'); pending=null;
     $('qRes').textContent=j.ok?'✓ Netzladung für 30 min gestartet':'Fehler: '+j.fehler; $('qRes').className='res '+(j.ok?'ok':'err'); return; }
+  if(a==='__peak'||a==='__sens'){ $('mOk').disabled=true; const r=await (a==='__peak'?pkSave:vbSave)($('mPin').value);
+    if(r==='pin'){ $('mMsg').textContent='PIN falsch'; $('mMsg').className='msg err'; $('mOk').disabled=false; $('mPin').select(); return; }
+    $('modal').classList.remove('on'); pending=null; return; }
+  if(a==='__peakack'){ $('mOk').disabled=true;
+    const r=await fetch('api/lastspitze/quittieren',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({pin:$('mPin').value})}); const j=await r.json();
+    if(j.pin_falsch){ $('mMsg').textContent='PIN falsch'; $('mMsg').className='msg err'; $('mOk').disabled=false; return; }
+    $('modal').classList.remove('on'); pending=null; pkLoad(true); return; }
   if(a==='__ack'){ $('mOk').disabled=true;
     const r=await fetch('api/smart/quittieren',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({pin:$('mPin').value})}); const j=await r.json();
     if(j.pin_falsch){ $('mMsg').textContent='PIN falsch'; $('mMsg').className='msg err'; $('mOk').disabled=false; return; }
@@ -743,6 +800,106 @@ $('mOk').onclick=async()=>{
   }catch(e){ $('modal').classList.remove('on'); res(a,'Fehler: '+e,'err'); }
 };
 function setFlow(id,on,rev){const e=$(id); e.classList.toggle('on',!!on); e.classList.toggle('rev',!!rev);}
+
+// ---------- Lastspitzen ----------
+const PKS={
+  A:[{k:'schwelle_w',t:'Schwelle',h:'ab dieser Verbraucherleistung abfangen',min:500,max:10000,step:100,f:v=>nf(v)+' W'},
+     {k:'hysterese_w',t:'Hysterese',h:'beenden erst unter Schwelle − Hysterese',min:0,max:4000,step:100,f:v=>nf(v)+' W'},
+     {k:'verzoegerung_s',t:'Verzögerung',h:'so lange muss der Wert über/unter der Grenze liegen (kurze Anlaufspitzen ignorieren)',min:0,max:180,step:5,f:v=>v+' s'},
+     {k:'min_soc',t:'Mindest-Ladezustand',h:'darunter wird nie für Lastspitzen entladen',min:10,max:95,step:1,f:v=>v+' %'}],
+  B:[{k:'max_leistung_w',t:'Höchste Entladeleistung',min:300,max:10000,step:100,f:v=>nf(v)+' W'},
+     {k:'reserve_w',t:'Reserve',h:'so viel weniger als der Verbraucher zieht wird abgegeben – Puffer gegen Einspeisung',min:0,max:1500,step:50,f:v=>nf(v)+' W'},
+     {k:'max_dauer_min',t:'Höchstdauer je Spitze',min:5,max:120,step:5,f:v=>v+' min'},
+     {k:'max_alter_s',t:'Sensor gilt als ausgefallen nach',min:10,max:300,step:5,f:v=>v+' s'}]
+};
+let PK=null, PKF=null, pkDirty=false, pkInit=false;
+function pkBuild(){
+  $('pkSlA').innerHTML=PKS.A.map(d=>slHtml(d).replace('id="v_','id="pv_').replace('id="sm_','id="pk_')).join('');
+  $('pkSlB').innerHTML=PKS.B.map(d=>slHtml(d).replace('id="v_','id="pv_').replace('id="sm_','id="pk_')).join('');
+  document.querySelectorAll('#pkPanel input[type=range]').forEach(el=>el.addEventListener('input',()=>{ PKF[el.id.slice(3)]=+el.value; pkLabels(); pkChanged(); }));
+  $('pk_aktiv').onchange=()=>{PKF.aktiv=$('pk_aktiv').checked; pkChanged();};
+  $('pk_probebetrieb').onchange=()=>{PKF.probebetrieb=$('pk_probebetrieb').checked; pkChanged();};
+  $('pk_sensor').onchange=()=>{PKF.sensor=+$('pk_sensor').value; pkChanged();};
+}
+function pkLabels(){ for(const d of [...PKS.A,...PKS.B]) $('pv_'+d.k).textContent=d.f(+PKF[d.k]);
+  $('pv_hysterese_w').textContent=nf(PKF.hysterese_w)+' W (aus unter '+nf(Math.max(0,PKF.schwelle_w-PKF.hysterese_w))+' W)'; }
+function pkFill(){
+  for(const d of [...PKS.A,...PKS.B]) $('pk_'+d.k).value=PKF[d.k];
+  $('pk_aktiv').checked=PKF.aktiv; $('pk_probebetrieb').checked=PKF.probebetrieb;
+  const vb=PK.verbraucher;
+  $('pk_sensor').innerHTML=vb.length?vb.map((s,i)=>`<option value="${i}">${esc(s.name)} – ${esc(s.topic)}</option>`).join(''):'<option value="0">– noch kein Sensor angelegt –</option>';
+  $('pk_sensor').value=Math.min(PKF.sensor,Math.max(0,vb.length-1)); pkLabels();
+}
+function pkChanged(){ pkDirty=true; $('pkPrev').style.display='inline-block'; }
+async function pkLoad(force){
+  try{ const r=await fetch('api/lastspitze',{cache:'no-store'}); PK=await r.json(); }catch(e){return;}
+  vbLive();
+  if(!$('v-ctl').classList.contains('on') && !force) return;
+  if(!pkInit){ pkInit=true; pkBuild(); }
+  if(!pkDirty||force){ PKF=JSON.parse(JSON.stringify(PK.einstellungen)); pkFill(); pkDirty=false; $('pkPrev').style.display='none'; }
+  const z=PK.zustand, sc=z.sensoren[PK.einstellungen.sensor];
+  $('pkW').innerHTML=z.sensor_w==null?'–':nf(z.sensor_w)+'<small> W</small>';
+  $('pkWS').textContent=sc?(esc(sc.name)+(z.sensor_alter_s!=null?' · vor '+nf(z.sensor_alter_s,0)+' s':' · noch kein Wert')):'kein Sensor';
+  $('pkP').innerHTML=z.aktiv_entladen?nf(z.leistung_w)+'<small> W</small>':'0<small> W</small>';
+  $('pkPS').textContent=z.aktiv_entladen?'Zwangsentladen aktiv':(z.probe_hinweis?'Probebetrieb: würde '+nf(z.ziel_w)+' W':'bereit');
+  const v=D&&D.werte||{}; $('pkSoc').innerHTML=v.akku_soc==null?'–':nf(v.akku_soc,0)+'<small> %</small>';
+  $('pkSocS').textContent='Mindest-SOC '+PK.einstellungen.min_soc+' %';
+  $('pkBadge').innerHTML=z.stoerung?'<span class="badge err">Störung</span>':z.aktiv_entladen?'<span class="badge warn">entlädt</span>':
+    !PK.einstellungen.aktiv?'<span class="badge">aus</span>':PK.einstellungen.probebetrieb?'<span class="badge">Probebetrieb</span>':'<span class="badge ok">scharf</span>';
+  $('pkStatus').innerHTML=`<span class="badge ${z.stoerung?'err':z.aktiv_entladen?'warn':PK.einstellungen.aktiv?'ok':''}" style="white-space:normal">${esc(z.status)}</span>`;
+  $('pkFault').style.display=z.stoerung?'block':'none'; $('pkFaultTxt').textContent='STÖRUNG: '+(z.stoerung||'')+' – gesperrt, bis die Ursache geklärt und die Störung quittiert ist.';
+  const ck=z.pruefungen||[]; const nok=ck.filter(c=>!c.ok).length;
+  $('pkChkSum').innerHTML=ck.length?(nok?`<span class="badge err">${nok} nicht erfüllt</span>`:'<span class="badge ok">alle erfüllt</span>'):'';
+  $('pkChecks').innerHTML=ck.map(c=>`<div><span style="color:${c.ok?'var(--green)':'var(--red)'}">${c.ok?'✓':'✗'}</span> ${esc(c.name)}${c.info?' <span style="color:var(--mute)">– '+esc(c.info)+'</span>':''}</div>`).join('');
+}
+async function pkSave(pin){
+  const r=await fetch('api/lastspitze',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({lastspitze:PKF,pin})}); const j=await r.json();
+  if(j.pin_falsch) return 'pin';
+  if(j.pin_noetig) return 'pin';
+  $('pkMsg').textContent=j.ok?'✓ Übernommen':'Fehler: '+(j.fehler||''); $('pkMsg').className='res '+(j.ok?'ok':'err');
+  if(j.ok){ pkDirty=false; pkLoad(true); } return j.ok;
+}
+$('pkSave').onclick=async()=>{
+  const scharf=PKF.aktiv&&!PKF.probebetrieb, warScharf=PK.einstellungen.aktiv&&!PK.einstellungen.probebetrieb;
+  if(scharf && D.steuerung.pin){ pending={a:'__peak'};
+    $('mWhat').textContent=warScharf?'Einstellungen „Lastspitzen abfangen“ ändern':'Lastspitzen abfangen SCHARF schalten – der Akku wird bei Lastspitzen ins Hausnetz entladen (Schwelle '+nf(PKF.schwelle_w)+' W, Mindest-SOC '+PKF.min_soc+' %)';
+    $('mPinBox').style.display='block'; $('mPin').value=''; $('mMsg').textContent=''; $('mOk').disabled=false; $('modal').classList.add('on'); setTimeout(()=>$('mPin').focus(),50); return; }
+  await pkSave('');
+};
+$('pkReset').onclick=()=>pkLoad(true);
+$('pkAck').onclick=()=>{ pending={a:'__peakack'}; $('mWhat').textContent='Störung „Lastspitzen“ quittieren';
+  $('mPinBox').style.display=D.steuerung.pin?'block':'none'; $('mPin').value=''; $('mMsg').textContent=''; $('mOk').disabled=false; $('modal').classList.add('on'); };
+document.querySelector('.tab[data-v="ctl"]').addEventListener('click',()=>pkLoad());
+setInterval(()=>{ if($('v-ctl').classList.contains('on')||$('v-set').classList.contains('on')) pkLoad(); },3000);
+
+// ---------- Verbraucher-Sensoren ----------
+let VB=null;
+function vbRow(s){ return `<tr><td><input type="text" data-f="name" maxlength="40" value="${esc(s.name||'')}" placeholder="WP innen"></td>
+  <td><input type="text" data-f="topic" value="${esc(s.topic||'')}" placeholder="shellies/wp-innen/status/switch:0"></td>
+  <td><input type="text" data-f="json_pfad" value="${esc(s.json_pfad||'')}" placeholder="z. B. apower"></td>
+  <td><input type="number" data-f="faktor" step="any" value="${s.faktor??1}"></td>
+  <td class="vbLive" style="font-family:var(--mono);font-size:12px">–</td>
+  <td><button class="btn" data-del style="padding:4px 9px">✕</button></td></tr>`; }
+function vbRender(){ $('vbRows').innerHTML=VB.map(vbRow).join('')||'<tr><td colspan="6" style="color:var(--mute)">Noch kein Sensor angelegt.</td></tr>';
+  $('vbRows').querySelectorAll('[data-del]').forEach((b,i)=>b.onclick=()=>{ vbRead(); VB.splice(i,1); vbRender(); });
+  $('vbAdd').disabled=VB.length>=4; vbLive(); }
+function vbRead(){ const rows=[...$('vbRows').querySelectorAll('tr')].filter(r=>r.querySelector('input'));
+  VB=rows.map(r=>{const o={}; r.querySelectorAll('input').forEach(i=>o[i.dataset.f]=i.dataset.f==='faktor'?Number(i.value):i.value.trim()); return o;}); }
+function vbLive(){ if(!PK) return; if(VB===null){ VB=JSON.parse(JSON.stringify(PK.verbraucher)); vbRender(); return; }
+  $('vbState').innerHTML=PK.mqtt_aktiv?'':'<span class="badge err">MQTT ist aus</span>';
+  const cells=$('vbRows').querySelectorAll('.vbLive'); const sn=PK.zustand.sensoren;
+  cells.forEach((c,i)=>{ const s=sn[i]; if(!s||!PK.verbraucher[i]||PK.verbraucher[i].topic!==(VB[i]||{}).topic){ c.textContent='nach Speichern'; return; }
+    c.innerHTML=s.fehler?`<span style="color:var(--red)" title="${esc(s.roh)}">${esc(s.fehler)}</span>`:s.w==null?'<span style="color:var(--mute)">kein Wert</span>':
+      nf(s.w)+' W <span style="color:var(--mute)">· '+nf(s.alter_s,0)+' s</span>'; }); }
+$('vbAdd').onclick=()=>{ vbRead(); if(VB.length<4){ VB.push({name:'',topic:'',json_pfad:'',faktor:1}); vbRender(); } };
+async function vbSave(pin){ vbRead();
+  const r=await fetch('api/verbraucher',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({verbraucher:VB,pin})}); const j=await r.json();
+  if(j.pin_falsch||j.pin_noetig) return 'pin';
+  $('vbMsg').textContent=j.ok?'✓ Gespeichert – Sensoren werden abonniert':'Fehler: '+j.fehler; $('vbMsg').className='msg '+(j.ok?'ok':'err');
+  if(j.ok){ VB=null; await pkLoad(true); } return j.ok; }
+$('vbSave').onclick=()=>{ if(PK&&PK.einstellungen.aktiv&&!PK.einstellungen.probebetrieb&&D.steuerung.pin){ pending={a:'__sens'};
+    $('mWhat').textContent='Verbraucher-Sensoren ändern (Lastspitzen-Funktion ist scharf)'; $('mPinBox').style.display='block'; $('mPin').value=''; $('mMsg').textContent=''; $('mOk').disabled=false; $('modal').classList.add('on'); return; }
+  vbSave(''); };
 
 // ---------- Smart-Laden ----------
 const SL={
