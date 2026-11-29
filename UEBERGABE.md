@@ -46,6 +46,7 @@ Technische Notizen für die Weiterentwicklung.
 - Gegenseitige Sperre: `smart.blocker()` meldet laufendes Abfangen (Smart-Laden, Schnellaktion); `_handle_control` lehnt `zwang_start` ab; `PeakShaver` startet nicht bei `smart.active` oder fremdem Zwangsladen. Schreiben unter `smart._io`.
 - Budget 20/h, 120/Tag → Störung. Zustand in `daten/lastspitze_zustand.json`; nach Absturz wird beim nächsten Start gestoppt (Prüfungen schlagen bis zur Verbindung fehl → Stopp-Versuch).
 - APIs: `GET/POST /api/lastspitze` (scharf nur mit PIN und freigegebener Steuerung), `POST /api/lastspitze/quittieren`, `POST /api/verbraucher` (bei scharfer Funktion mit PIN; danach `mqtt.reload()` → neu abonnieren).
+- Diagramm (ab v1.5.1): `PeakHistory` sammelt je 15-s-Raster `[t, Verbraucher max, Entladung max, Probebetrieb-Ziel max, Restbezug max, SOC]`, 24 h, Speichern alle 5 min und beim Beenden (`daten/lastspitze_verlauf.json`). `_record()` läuft nach jedem Regelschritt in `try/except` – Fehler dort dürfen die Regelung nie beeinflussen. Restbezug = max(0, W − max(0, netz_leistung)) (Kaskade: Abgabe des Huawei-Zweigs fließt in den Verbraucher). `GET /api/lastspitze/verlauf?h=` verdichtet auf ≤ 1500 Punkte mit Höchstwerten. Ausblendungen in `localStorage['hsd_lastspitze_aus']`.
 - Tests: `tests/test_lastspitze.py` (u. a. 20.000 Zufallsfälle: P nie > W − Reserve), Integrationstests 9c/9d über `tools/mini_broker.py`.
 
 ## Kein stilles Neuverbinden (ab v1.4.1)

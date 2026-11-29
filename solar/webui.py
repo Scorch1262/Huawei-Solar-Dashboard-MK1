@@ -390,6 +390,19 @@ input[type=range]:disabled{opacity:.4;cursor:not-allowed}
       <div class="pkk"><span>Akku entlädt dafür</span><b id="pkP">–</b><small id="pkPS"></small></div>
       <div class="pkk"><span>Ladezustand</span><b id="pkSoc">–</b><small id="pkSocS"></small></div>
     </div>
+    <div style="display:flex;align-items:center;gap:10px;padding:10px 14px 0;flex-wrap:wrap">
+      <span style="font-size:10.5px;letter-spacing:.12em;text-transform:uppercase;color:var(--dim)">Verlauf Verbraucher &amp; Akku</span>
+      <div class="rng" id="pkRng"><button data-h="1">1 h</button><button data-h="3">3 h</button><button data-h="6" class="on">6 h</button><button data-h="12">12 h</button><button data-h="24">24 h</button></div>
+    </div>
+    <div class="legend lgsw" id="lgPk" title="Anklicken zum Aus- und Einblenden" style="padding-top:8px">
+      <span data-k="w"><i style="background:#f87171"></i>Verbraucher</span>
+      <span data-k="entladen"><i style="background:#a78bfa;height:8px"></i>Akku-Entladung (Lastspitze)</span>
+      <span data-k="probe"><i style="background:repeating-linear-gradient(90deg,#a78bfa 0 4px,transparent 4px 7px)"></i>Probebetrieb: würde entladen</span>
+      <span data-k="rest"><i style="background:#60a5fa"></i>Restbezug Verbraucher aus dem Netz (berechnet)</span>
+      <span data-k="soc"><i style="background:#4ade80"></i>Akku-SOC</span>
+      <span data-k="grenzen"><i style="background:repeating-linear-gradient(90deg,#f5a524 0 4px,transparent 4px 7px)"></i>Schwelle / Aus-Grenze</span>
+    </div>
+    <div class="chart2" id="cwPk" style="margin:0 14px 6px"><canvas id="chPk"></canvas><div class="tip" id="tipPk"></div></div>
     <div class="pb" style="display:flex;gap:18px;align-items:center;flex-wrap:wrap">
       <label class="sw"><input type="checkbox" id="pk_aktiv"><i></i>Lastspitzen abfangen</label>
       <label class="sw"><input type="checkbox" id="pk_probebetrieb"><i></i>Probebetrieb (nur rechnen, nichts schreiben)</label>
@@ -857,7 +870,7 @@ async function pkSave(pin){
   if(j.pin_falsch) return 'pin';
   if(j.pin_noetig) return 'pin';
   $('pkMsg').textContent=j.ok?'✓ Übernommen':'Fehler: '+(j.fehler||''); $('pkMsg').className='res '+(j.ok?'ok':'err');
-  if(j.ok){ pkDirty=false; pkLoad(true); } return j.ok;
+  if(j.ok){ pkDirty=false; pkLoad(true); pkHist(); } return j.ok;
 }
 $('pkSave').onclick=async()=>{
   const scharf=PKF.aktiv&&!PKF.probebetrieb, warScharf=PK.einstellungen.aktiv&&!PK.einstellungen.probebetrieb;
@@ -871,6 +884,78 @@ $('pkAck').onclick=()=>{ pending={a:'__peakack'}; $('mWhat').textContent='Störu
   $('mPinBox').style.display=D.steuerung.pin?'block':'none'; $('mPin').value=''; $('mMsg').textContent=''; $('mOk').disabled=false; $('modal').classList.add('on'); };
 document.querySelector('.tab[data-v="ctl"]').addEventListener('click',()=>pkLoad());
 setInterval(()=>{ if($('v-ctl').classList.contains('on')||$('v-set').classList.contains('on')) pkLoad(); },3000);
+
+// ---------- Lastspitzen-Diagramm ----------
+let PKH=null, pkHours=6, pkGeo=null;
+let PKHIDE={}; try{ PKHIDE=JSON.parse(localStorage.getItem('hsd_lastspitze_aus')||'{}')||{}; }catch(e){ PKHIDE={}; }
+const pkVis=k=>!PKHIDE[k];
+function pkLg(){ document.querySelectorAll('#lgPk span').forEach(sp=>sp.classList.toggle('off',!pkVis(sp.dataset.k))); }
+document.querySelectorAll('#lgPk span').forEach(sp=>sp.onclick=()=>{ PKHIDE[sp.dataset.k]=!PKHIDE[sp.dataset.k];
+  try{ localStorage.setItem('hsd_lastspitze_aus',JSON.stringify(PKHIDE)); }catch(e){} pkLg(); pkDraw(); });
+pkLg();
+document.querySelectorAll('#pkRng button').forEach(b=>b.onclick=()=>{ pkHours=+b.dataset.h;
+  document.querySelectorAll('#pkRng button').forEach(x=>x.classList.toggle('on',x===b)); pkHist(); });
+async function pkHist(){ if(!$('v-ctl').classList.contains('on')) return;
+  try{ const r=await fetch('api/lastspitze/verlauf?h='+pkHours,{cache:'no-store'}); PKH=await r.json(); pkDraw(); }catch(e){} }
+function pkDraw(){
+  if(!$('v-ctl').classList.contains('on')||!PKH) return;
+  const [c,W,H]=canvasCtx($('chPk')); const P=PKH.punkte, L=52,R=40,T=10,B=24, ph=H-T-B;
+  const t1=Date.now()/1000, t0=t1-PKH.stunden*3600;
+  c.font='10px ui-monospace,Consolas,monospace';
+  if(!P.length){ c.fillStyle='#5d6b77'; c.textAlign='center'; c.fillText('Noch keine Aufzeichnung – erscheint, sobald der Sensor Werte liefert',W/2,H/2); pkGeo=null; return; }
+  let mx=Math.max(1000,PKH.schwelle_w*1.15,...P.map(r=>Math.max(r[1]||0,r[2]||0,r[3]||0,r[4]||0)));
+  const st=niceStep(mx/4); mx=Math.ceil(mx/st)*st;
+  const X=t=>L+(t-t0)/(t1-t0)*(W-L-R), Y=v=>T+ph-v/mx*ph, YS=v=>T+ph-v/100*ph;
+  c.textAlign='right'; c.textBaseline='middle';
+  for(let v=0;v<=mx+1e-9;v+=st){ const y=Math.round(Y(v))+.5; c.strokeStyle='#26313b'; c.beginPath(); c.moveTo(L,y); c.lineTo(W-R,y); c.stroke();
+    c.fillStyle='#5d6b77'; c.fillText(v>=1000?nf(v/1000,1)+' kW':v+' W',L-6,y); }
+  if(pkVis('soc')){ c.textAlign='left'; c.fillStyle='#4ade80'; for(const v of [0,50,100]) c.fillText(v+'%',W-R+6,YS(v)); }
+  // Zeitachse
+  c.textAlign='center'; c.textBaseline='top'; c.fillStyle='#5d6b77';
+  const ts=[900,1800,3600,7200,10800,21600].find(x=>(t1-t0)/x<=8)||21600, tz=new Date().getTimezoneOffset()*60;
+  for(let t=Math.ceil((t0-tz)/ts)*ts+tz;t<=t1;t+=ts){ const x=X(t); if(x<L+14) continue;
+    c.strokeStyle='rgba(38,49,59,.55)'; c.beginPath(); c.moveTo(x+.5,T); c.lineTo(x+.5,H-B); c.stroke();
+    c.fillText(new Date(t*1000).toLocaleTimeString('de-DE',{hour:'2-digit',minute:'2-digit'}),x,H-B+6); }
+  const step=Math.max(PKH.raster_s, P.length>1?(P[P.length-1][0]-P[0][0])/(P.length-1):PKH.raster_s);
+  // Entladung als Fläche (Balken je Punkt)
+  if(pkVis('entladen')){ c.fillStyle='rgba(167,139,250,.55)';
+    for(const r of P) if(r[2]>0){ const x=X(r[0]), w=Math.max(1,X(r[0]+step)-x), y=Y(r[2]); c.fillRect(x,y,w,Y(0)-y); } }
+  if(pkVis('probe')){ c.strokeStyle='#a78bfa'; c.setLineDash([4,3]); c.lineWidth=1.4;
+    for(const r of P) if(r[3]>0){ const x=X(r[0]), w=Math.max(1,X(r[0]+step)-x); c.beginPath(); c.moveTo(x,Y(r[3])); c.lineTo(x+w,Y(r[3])); c.stroke(); }
+    c.setLineDash([]); c.lineWidth=1; }
+  // Linien mit Lücken
+  const line=(k,col,yf,w,dash)=>{ c.strokeStyle=col; c.lineWidth=w; c.setLineDash(dash||[]); c.beginPath(); let on=false, lt=0;
+    for(const r of P){ const v=r[k]; if(v==null||(on&&r[0]-lt>step*4+30)){ on=false; if(v==null) continue; }
+      const x=X(r[0]+step/2), y=yf(v); on?c.lineTo(x,y):c.moveTo(x,y); on=true; lt=r[0]; }
+    c.stroke(); c.setLineDash([]); c.lineWidth=1; };
+  if(pkVis('soc')) line(5,'rgba(74,222,128,.8)',YS,1.4);
+  if(pkVis('rest')) line(4,'#60a5fa',Y,1.4);
+  if(pkVis('w')) line(1,'#f87171',Y,1.8);
+  // Grenzen
+  if(pkVis('grenzen')){ c.setLineDash([5,4]);
+    c.strokeStyle='rgba(245,165,36,.8)'; c.beginPath(); c.moveTo(L,Y(PKH.schwelle_w)+.5); c.lineTo(W-R,Y(PKH.schwelle_w)+.5); c.stroke();
+    c.strokeStyle='rgba(45,212,191,.6)'; c.beginPath(); c.moveTo(L,Y(PKH.aus_w)+.5); c.lineTo(W-R,Y(PKH.aus_w)+.5); c.stroke();
+    if(pkVis('soc')){ c.strokeStyle='rgba(74,222,128,.45)'; c.beginPath(); c.moveTo(L,YS(PKH.min_soc)+.5); c.lineTo(W-R,YS(PKH.min_soc)+.5); c.stroke(); }
+    c.setLineDash([]); c.textAlign='left'; c.textBaseline='bottom'; c.fillStyle='rgba(245,165,36,.9)';
+    c.fillText('Schwelle '+nf(PKH.schwelle_w)+' W',L+6,Y(PKH.schwelle_w)-2);
+    c.fillStyle='rgba(45,212,191,.8)'; c.textBaseline='top'; c.fillText('aus unter '+nf(PKH.aus_w)+' W',L+6,Y(PKH.aus_w)+2);
+    if(pkVis('soc')){ c.textAlign='right'; c.fillStyle='rgba(74,222,128,.75)'; c.textBaseline='bottom'; c.fillText('Mindest-SOC '+PKH.min_soc+' %',W-R-6,YS(PKH.min_soc)-2); } }
+  pkGeo={X,P,step,L,R,W};
+}
+(()=>{ const cw=$('cwPk'), tip=$('tipPk');
+  cw.addEventListener('mousemove',ev=>{ if(!pkGeo) return; const r=cw.getBoundingClientRect(), x=ev.clientX-r.left;
+    let best=null, bd=1e9; for(const p of pkGeo.P){ const d=Math.abs(pkGeo.X(p[0]+pkGeo.step/2)-x); if(d<bd){bd=d;best=p;} }
+    if(!best||bd>30){ tip.style.display='none'; return; }
+    const tm=new Date(best[0]*1000).toLocaleTimeString('de-DE',{hour:'2-digit',minute:'2-digit',second:'2-digit'});
+    const f=v=>v==null?'–':nf(v)+' W';
+    tip.innerHTML=`${tm}<br><span style="color:#f87171">Verbraucher</span> ${f(best[1])}<br><span style="color:#a78bfa">Akku-Entladung</span> ${best[2]?f(best[2]):'–'}`+
+      (best[3]?`<br><span style="color:#a78bfa">Probebetrieb würde</span> ${f(best[3])}`:'')+
+      `<br><span style="color:#60a5fa">Restbezug</span> ${f(best[4])}<br><span style="color:#4ade80">SOC</span> ${best[5]==null?'–':nf(best[5],0)+' %'}`;
+    tip.style.display='block'; tip.style.left=Math.min(x+14,r.width-200)+'px'; tip.style.top='8px'; });
+  cw.addEventListener('mouseleave',()=>tip.style.display='none'); })();
+document.querySelector('.tab[data-v="ctl"]').addEventListener('click',()=>setTimeout(pkHist,50));
+setInterval(pkHist,15000);
+window.addEventListener('resize',pkDraw);
 
 // ---------- Verbraucher-Sensoren ----------
 let VB=null;

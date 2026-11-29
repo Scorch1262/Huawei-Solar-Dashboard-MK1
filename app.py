@@ -29,11 +29,11 @@ from solar.mqtt import MqttPublisher, test_broker
 from solar.registers import REGISTERS, DERIVED, STATIC_GROUPS, ARBEITSMODUS, EINSPEISE_MODUS
 from solar.internet import ZONEN, FetchError, geocode
 from solar.smart import SmartCharger, Stats
-from solar.lastspitze import MAX_SENSORS, PeakShaver, SensorStore
+from solar.lastspitze import MAX_SENSORS, PeakHistory, PeakShaver, SensorStore
 from solar.webui import PAGE
 
 APP_NAME = "Huawei-Solar-Dashboard-MK1"
-APP_VERSION = "1.5.0"
+APP_VERSION = "1.5.1"
 
 
 def base_dir():
@@ -50,6 +50,7 @@ LOGFILE_PATH = os.path.join(DATA_DIR, "protokoll.log")
 STATS_PATH = os.path.join(DATA_DIR, "statistik.json")
 SMART_STATE_PATH = os.path.join(DATA_DIR, "smart_zustand.json")
 PEAK_STATE_PATH = os.path.join(DATA_DIR, "lastspitze_zustand.json")
+PEAK_HIST_PATH = os.path.join(DATA_DIR, "lastspitze_verlauf.json")
 CONFIG_VERSION = 2
 
 DEFAULT_CONFIG = {
@@ -382,6 +383,7 @@ mqtt = None
 smart = None
 peak = None
 sensors = None
+peak_hist = None
 stats = None
 
 META = []
@@ -522,6 +524,15 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, {"config": cfg, "datei": CONFIG_PATH,
                                     "erkannt": {"modell": static.get("modell"), "seriennummer": static.get("seriennummer"),
                                                 "modell_ok": model_ok(static.get("modell")), "verbunden": st["verbunden"]}})
+        if p == "/api/lastspitze/verlauf":
+            try:
+                h = min(24.0, max(0.5, float(parse_qs(u.query).get("h", ["6"])[0])))
+            except ValueError:
+                h = 6.0
+            lp = get_config()["lastspitze"]
+            return self._send(200, {"punkte": peak_hist.get(h), "stunden": h, "schwelle_w": lp["schwelle_w"],
+                                    "aus_w": max(0, lp["schwelle_w"] - lp["hysterese_w"]), "min_soc": lp["min_soc"],
+                                    "raster_s": 15})
         if p == "/api/lastspitze":
             cfg = get_config()
             return self._send(200, {"zustand": peak.snapshot(), "einstellungen": cfg["lastspitze"],
@@ -977,7 +988,7 @@ START_TIME = time.time()
 
 
 def main():
-    global history, poller, mqtt, smart, stats, peak, sensors
+    global history, poller, mqtt, smart, stats, peak, sensors, peak_hist
     os.makedirs(DATA_DIR, exist_ok=True)
     threading.Thread(target=_log_writer, daemon=True, name="Protokoll").start()
     log(f"{APP_NAME} v{APP_VERSION} startet")
@@ -987,11 +998,12 @@ def main():
     history = History(HISTORY_PATH)
     poller = InverterPoller(get_config, history, log)
     sensors = SensorStore(get_config)
+    peak_hist = PeakHistory(PEAK_HIST_PATH)
     mqtt = MqttPublisher(get_config, log, subscriptions=sensors.topics, on_message=sensors.on_message)
     stats = Stats(STATS_PATH)
     smart = SmartCharger(get_config, poller, stats, log, SMART_STATE_PATH)
     peak = PeakShaver(get_config, poller, sensors, lambda: bool(mqtt.state.get("verbunden")), smart, log,
-                      PEAK_STATE_PATH)
+                      PEAK_STATE_PATH, peak_hist)
     smart.blocker = lambda: "Lastspitze wird gerade abgefangen" if peak.active else ""
     history.price_fn = lambda: smart.price_ct_at(time.time())
     poller.listeners.append(smart.on_values)
@@ -1041,7 +1053,7 @@ def main():
             if not peak.is_alive():
                 log("Lastspitzen-Thread war beendet – wird neu gestartet")
                 peak = PeakShaver(get_config, poller, sensors, lambda: bool(mqtt.state.get("verbunden")), smart, log,
-                                  PEAK_STATE_PATH)
+                                  PEAK_STATE_PATH, peak_hist)
                 peak.start()
             if not mqtt.is_alive():
                 log("MQTT-Thread war beendet – wird neu gestartet")

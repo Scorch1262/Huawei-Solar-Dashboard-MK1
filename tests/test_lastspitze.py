@@ -286,5 +286,38 @@ class Ablauf(unittest.TestCase):
                 self.assertGreater(self.p.v["akku_soc"], 20)
 
 
+class Verlauf(unittest.TestCase):
+    def test_raster_hoechstwert_und_speichern(self):
+        import tempfile
+        d = tempfile.mkdtemp()
+        path = os.path.join(d, "v.json")
+        h = ls.PeakHistory(path)
+        base = (time.time() // 15) * 15 - 600
+        for i in range(40):                          # 10 min, alle 15 s ein Raster mit 3 Messungen
+            for j, w in enumerate((1000, 4000 + i, 2000)):
+                h.add(base + i * 15 + j * 4, w, 3000 if i > 20 else 0, 0, 500, 55)
+        rows = h.get(1)
+        self.assertGreaterEqual(len(rows), 39)
+        self.assertEqual(rows[0][1], 4000)           # Höchstwert im Raster
+        self.assertEqual(rows[25][2], 3000)
+        h.save()
+        h2 = ls.PeakHistory(path)
+        self.assertEqual(len(h2.get(1)), len(rows) - 1)   # laufendes Raster wird nicht gespeichert
+        self.assertEqual(len(h.get(1, max_points=10)), 10)
+        self.assertEqual(max(r[1] for r in h.get(1, max_points=10)), 4039)   # Spitze bleibt beim Verdichten
+
+    def test_alte_punkte_fallen_weg(self):
+        h = ls.PeakHistory()
+        h.add(time.time() - 30 * 3600, 1, 0, 0, 0, 50)
+        h.add(time.time(), 2, 0, 0, 0, 50)
+        self.assertEqual([r[1] for r in h.get(24)], [2])
+
+    def test_aufzeichnung_stoert_regelung_nie(self):
+        p = FakePoller()
+        p.snapshot = lambda: (_ for _ in ()).throw(RuntimeError("kaputt"))
+        sh = PeakShaver(lambda: cfg(), p, FakeSensors(), lambda: True, None, lambda m: None)
+        sh._record()                                 # darf keine Ausnahme werfen
+
+
 if __name__ == "__main__":
     unittest.main()

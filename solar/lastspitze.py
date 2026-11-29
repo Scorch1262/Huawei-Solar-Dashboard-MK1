@@ -33,6 +33,8 @@ MAX_SENSORS = 4
 START_MIN_W = 500        # Entladen erst ab diesem Bedarf starten …
 STOP_MIN_W = 200         # … und erst beenden, wenn der Bedarf länger darunter liegt (kein Flattern)
 SENSOR_MAX_W = 100000
+VERLAUF_RASTER_S = 15     # Auflösung der Aufzeichnung
+VERLAUF_DAUER_S = 24 * 3600
 
 
 # --------------------------------------------------------------------------
@@ -168,8 +170,92 @@ def peak_checks(cfg, sensor_w, sensor_ts, mqtt_ok, vals, static, st, now, fault,
 
 
 # --------------------------------------------------------------------------
+class PeakHistory:
+    """Verlauf für das Diagramm: je 15 s ein Punkt, 24 h, wird regelmäßig gespeichert.
+    Punkt = [t, Verbraucher W (Höchstwert), Entladung Lastspitze W, Probebetrieb-Ziel W,
+             Restbezug Verbraucher W (berechnet), SOC %]"""
+
+    KEYS = ("w", "entladen", "probe", "rest", "soc")
+
+    def __init__(self, path=None):
+        self.path = path
+        self.lock = threading.Lock()
+        self.rows = deque()
+        self.cur = None
+        self.saved = time.time()
+        self._load()
+
+    def _load(self):
+        if not self.path:
+            return
+        try:
+            with open(self.path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            lim = time.time() - VERLAUF_DAUER_S
+            for r in data.get("punkte", []):
+                if isinstance(r, list) and len(r) == 6 and r[0] >= lim:
+                    self.rows.append(r)
+        except (OSError, ValueError, TypeError):
+            pass
+
+    def save(self):
+        if not self.path:
+            return
+        with self.lock:
+            data = {"punkte": list(self.rows)}
+        tmp = self.path + ".tmp"
+        try:
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(data, f, separators=(",", ":"))
+            os.replace(tmp, self.path)
+        except OSError:
+            pass
+        self.saved = time.time()
+
+    def add(self, now, w, entladen, probe, rest, soc):
+        slot = int(now // VERLAUF_RASTER_S * VERLAUF_RASTER_S)
+
+        def mx(a, b):
+            return b if a is None else (a if b is None else max(a, b))
+        with self.lock:
+            if self.cur and self.cur[0] != slot:
+                self.rows.append(self.cur)
+                self.cur = None
+            if self.cur is None:
+                self.cur = [slot, None, 0, 0, None, None]
+            c = self.cur
+            c[1] = mx(c[1], None if w is None else round(w))
+            c[2] = max(c[2], int(entladen or 0))
+            c[3] = max(c[3], int(probe or 0))
+            c[4] = mx(c[4], None if rest is None else round(rest))
+            if soc is not None:
+                c[5] = round(float(soc), 1)
+            lim = now - VERLAUF_DAUER_S
+            while self.rows and self.rows[0][0] < lim:
+                self.rows.popleft()
+        if now - self.saved > 300:
+            self.save()
+
+    def get(self, hours, max_points=1500):
+        lim = time.time() - hours * 3600
+        with self.lock:
+            rows = [r for r in self.rows if r[0] >= lim] + ([list(self.cur)] if self.cur else [])
+        if len(rows) <= max_points:
+            return rows
+        # verdichten: Höchstwerte behalten, damit Spitzen sichtbar bleiben
+        n = -(-len(rows) // max_points)
+        out = []
+        for i in range(0, len(rows), n):
+            g = rows[i:i + n]
+            vals = lambda k: [r[k] for r in g if r[k] is not None]  # noqa: E731
+            out.append([g[0][0]] + [max(vals(k)) if vals(k) else None for k in (1, 2, 3, 4)] +
+                       [g[-1][5]])
+        return out
+
+
+# --------------------------------------------------------------------------
 class PeakShaver(threading.Thread):
-    def __init__(self, cfg_getter, poller, sensors, mqtt_state, smart, log, state_path=None):
+    def __init__(self, cfg_getter, poller, sensors, mqtt_state, smart, log, state_path=None, history=None):
         super().__init__(daemon=True, name="Lastspitzen")
         self.cfg_getter = cfg_getter
         self.poller = poller
@@ -196,6 +282,7 @@ class PeakShaver(threading.Thread):
         self._stop_ev = threading.Event()
         self._wake = threading.Event()
         self._last_err = None
+        self.history = history if history is not None else PeakHistory()
         self._load()
 
     # ------------------------------------------------------------------
@@ -244,6 +331,7 @@ class PeakShaver(threading.Thread):
         self._wake.set()
 
     def shutdown(self):
+        self.history.save()
         if self.active:
             self._stop_discharge("Programm wird beendet")
 
@@ -284,6 +372,30 @@ class PeakShaver(threading.Thread):
         return ""
 
     def _step(self):
+        try:
+            self._step_inner()
+        finally:
+            self._record()
+
+    def _record(self):
+        """Ein Punkt für das Diagramm – Fehler hier dürfen die Regelung nie stören."""
+        try:
+            vals, _, _ = self.poller.snapshot()
+            w, ts = self.sensors.get(int(self.cfg_getter()["lastspitze"]["sensor"]))
+            now = time.time()
+            if w is not None and now - ts > float(self.cfg_getter()["lastspitze"]["max_alter_s"]):
+                w = None
+            rest = None
+            netz = vals.get("netz_leistung")
+            if w is not None and netz is not None:
+                # Was der Verbraucher noch aus dem Netz zieht: Abgabe des Huawei-Zweigs geht in den Verbraucher
+                rest = max(0.0, w - max(0.0, float(netz)))
+            self.history.add(now, w, self.cmd_power if self.active else 0,
+                             self.ziel_w if self.sim_note else 0, rest, vals.get("akku_soc"))
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _step_inner(self):
         cfg = self.cfg_getter()
         p = cfg["lastspitze"]
         now = time.time()

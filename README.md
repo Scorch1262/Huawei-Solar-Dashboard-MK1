@@ -278,6 +278,8 @@ Ein großer Verbraucher, der den Huawei-Zähler nicht durchläuft (z. B. eine W�
 | Höchstdauer je Spitze | danach Schluss, bis der Verbraucher einmal unter die Schwelle fiel | 40 min |
 | Sensor gilt als ausgefallen nach | ohne neuen Wert → sofort Stopp | 60 s |
 
+**Diagramm:** Im Feld wird der Verlauf der letzten 1–24 h gezeigt (Raster 15 s, bleibt nach einem Neustart erhalten): Verbraucherleistung, Akku-Entladung für Lastspitzen, im Probebetrieb die Leistung, mit der entladen *würde*, der berechnete Restbezug des Verbrauchers aus dem Netz, der Akku-SOC sowie Schwelle, Aus-Grenze und Mindest-SOC. Graphen lassen sich über die Legende aus- und einblenden; Spitzen bleiben bei längeren Zeiträumen erhalten (Höchstwerte).
+
 **Wie die Leistung geregelt wird:** Ohne Akku würde am Huawei-Zähler `Netzleistung + Akkuleistung` fließen (PV-Überschuss oder Bezug des Haushalts). Der Akku gibt so viel ab, dass dort höchstens **Verbraucherleistung − Reserve** hinausgeht – und nie mehr als der Verbraucher selbst, die eingestellte Höchstleistung oder das Akku-Maximum. Deckt schon der PV-Überschuss den Verbraucher, wird nicht (weiter) entladen. Die Leistung wird nachgeführt, sobald sie um mehr als 400 W abweicht.
 
 **Sicherungen:** Entladen nur, wenn alle Prüfungen erfüllt sind (Funktion an, freigegebene Steuerung und bestätigte Anlage, MQTT verbunden, Sensorwert aktuell und plausibel, Akku erkannt, SOC über Mindest-SOC, Huawei-Zähler liefert Werte, keine Netzladung, kein manuelles Zwangsladen, Schreib-Budget). Fällt eine weg, wird sofort gestoppt. Jeder Auftrag läuft im Wechselrichter höchstens 10 min und endet dort auch ohne Programm. Smart-Laden, Schnellaktion und manuelles Zwangsladen sind währenddessen gesperrt. Zu viele Befehle (20/h) führen zu einer Störung, die quittiert werden muss. Der Entladeschluss-SOC des Wechselrichters gilt zusätzlich immer.
@@ -370,6 +372,7 @@ Im Dashboard dann `127.0.0.1`, Port `5502`, Unit-ID `1` eintragen.
 | `daten/statistik.json` | Stundenwerte Verbrauch/PV/Prognose (21 Tage) |
 | `daten/smart_zustand.json` | laufende Netzladung / zurückzusetzende Einstellung / Störung |
 | `daten/lastspitze_zustand.json` | laufende Lastspitzen-Entladung / Störung |
+| `daten/lastspitze_verlauf.json` | Verlauf für das Lastspitzen-Diagramm (24 h) |
 
 ## Build per GitHub Actions
 
