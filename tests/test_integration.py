@@ -356,5 +356,24 @@ class Integration(unittest.TestCase):
         self.assertTrue(r["ok"], r)
 
 
+    def test_9e_app_symbol_fuer_homebildschirm(self):
+        import struct
+        import urllib.request
+        base = f"http://127.0.0.1:{self.web}"
+        html = urllib.request.urlopen(base + "/").read().decode("utf-8")
+        self.assertIn('rel="apple-touch-icon"', html)
+        self.assertIn('rel="manifest"', html)
+        for path, size in (("/apple-touch-icon.png", 180), ("/icon-152.png", 152), ("/icon-167.png", 167),
+                           ("/icon-192.png", 192), ("/icon-512.png", 512)):
+            r = urllib.request.urlopen(base + path)
+            self.assertEqual(r.headers["Content-Type"], "image/png")
+            data = r.read()
+            self.assertEqual(data[:8], b"\x89PNG\r\n\x1a\n", path)
+            self.assertEqual(struct.unpack(">II", data[16:24]), (size, size), path)
+            self.assertEqual(data[25], 2, path + ": muss ohne Transparenz sein (RGB)")
+        m = json.loads(urllib.request.urlopen(base + "/manifest.webmanifest").read())
+        self.assertEqual(m["display"], "standalone")
+        self.assertEqual({i["sizes"] for i in m["icons"]}, {"192x192", "512x512"})
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

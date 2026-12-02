@@ -49,6 +49,10 @@ Technische Notizen für die Weiterentwicklung.
 - Diagramm (ab v1.5.1): `PeakHistory` sammelt je 15-s-Raster `[t, Verbraucher max, Entladung max, Probebetrieb-Ziel max, Restbezug max, SOC]`, 24 h, Speichern alle 5 min und beim Beenden (`daten/lastspitze_verlauf.json`). `_record()` läuft nach jedem Regelschritt in `try/except` – Fehler dort dürfen die Regelung nie beeinflussen. Restbezug = max(0, W − max(0, netz_leistung)) (Kaskade: Abgabe des Huawei-Zweigs fließt in den Verbraucher). `GET /api/lastspitze/verlauf?h=` verdichtet auf ≤ 1500 Punkte mit Höchstwerten. Ausblendungen in `localStorage['hsd_lastspitze_aus']`.
 - Tests: `tests/test_lastspitze.py` (u. a. 20.000 Zufallsfälle: P nie > W − Reserve), Integrationstests 9c/9d über `tools/mini_broker.py`.
 
+## App-Symbol / Web-App (ab v1.5.2)
+- `solar/icons.py` enthält die PNGs als Base64 (152, 167, 180, 192, 512 px, Favicon 64 px), ohne Transparenz (iOS füllt sonst schwarz). Ausgeliefert unter `/apple-touch-icon.png`, `/apple-touch-icon-precomposed.png`, `/icon-*.png`, `/favicon.png`, `/favicon.ico`, Cache 7 Tage. `/manifest.webmanifest` (standalone, Name = Titel aus den Einstellungen).
+- Neu erzeugen: `python tools/symbol_erzeugen.py` (Pillow) – schreibt auch `icon.ico` (exe-Symbol) neu.
+
 ## Kein stilles Neuverbinden (ab v1.4.1)
 - `ModbusTcpClient._transact()` verbindet NICHT mehr selbst neu (wirft „Nicht verbunden“). Jeder Verbindungsaufbau läuft über `InverterPoller._loop_once()`, das danach die Gerätedaten (SN) neu liest.
 - Anlass: In der Windows-CI wurde ein Verbindungsabbruch zuerst bei einem Steuerbefehl bemerkt; die nächste Abfrage verband still neu – mit den alten Gerätedaten. Ein fremdes Gerät wurde dadurch als bestätigte Anlage angezeigt. Geschrieben wurde trotzdem nichts, weil `make_executor` die SN direkt vor dem Schreiben aus dem Gerät liest.

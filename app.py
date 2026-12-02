@@ -29,11 +29,12 @@ from solar.mqtt import MqttPublisher, test_broker
 from solar.registers import REGISTERS, DERIVED, STATIC_GROUPS, ARBEITSMODUS, EINSPEISE_MODUS
 from solar.internet import ZONEN, FetchError, geocode
 from solar.smart import SmartCharger, Stats
+from solar.icons import ICONS
 from solar.lastspitze import MAX_SENSORS, PeakHistory, PeakShaver, SensorStore
 from solar.webui import PAGE
 
 APP_NAME = "Huawei-Solar-Dashboard-MK1"
-APP_VERSION = "1.5.1"
+APP_VERSION = "1.5.2"
 
 
 def base_dir():
@@ -449,7 +450,7 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):  # keine Zugriffsprotokolle in der Konsole
         pass
 
-    def _send(self, code, body, ctype="application/json; charset=utf-8"):
+    def _send(self, code, body, ctype="application/json; charset=utf-8", cache=None):
         if isinstance(body, (dict, list)):
             body = json.dumps(body, ensure_ascii=False).encode("utf-8")
         elif isinstance(body, str):
@@ -457,7 +458,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
+        self.send_header("Cache-Control", cache or "no-store")
         self.end_headers()
         self.wfile.write(body)
 
@@ -480,6 +481,18 @@ class Handler(BaseHTTPRequestHandler):
             title = (cfg["web"]["titel"] or "Solaranlage").replace("<", "&lt;").replace(">", "&gt;")
             html = PAGE.replace("__TITLE__", title).replace("__VERSION__", APP_VERSION)
             return self._send(200, html, "text/html; charset=utf-8")
+        if p in ICONS:              # App-Symbol für Home-Bildschirm (iPad/iPhone), Browser-Tab, Android
+            return self._send(200, ICONS[p], "image/png", cache="public, max-age=604800")
+        if p == "/favicon.ico":
+            return self._send(200, ICONS["/favicon.png"], "image/png", cache="public, max-age=604800")
+        if p == "/manifest.webmanifest":
+            name = get_config()["web"]["titel"] or "Solaranlage"
+            return self._send(200, {
+                "name": name, "short_name": name[:12], "start_url": "./", "scope": "./", "display": "standalone",
+                "background_color": "#0b0e11", "theme_color": "#0b0e11", "lang": "de",
+                "icons": [{"src": "icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any"},
+                          {"src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable"}]},
+                "application/manifest+json; charset=utf-8")
         if p == "/api/data":
             vals, static, st = poller.snapshot()
             cfg = get_config()

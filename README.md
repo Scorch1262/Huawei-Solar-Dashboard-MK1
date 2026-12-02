@@ -257,6 +257,14 @@ Im Reiter *Steuerung → Schnellaktion* startet ein Knopfdruck (mit PIN) eine Ne
 - Es gelten dieselben Sicherungen wie beim Smart-Laden: bestätigte Anlage, Rücklese-Prüfung, „Laden aus dem Netz“ wird danach zurückgesetzt.
 - Die Smart-Laden-Automatik pausiert währenddessen. **Stoppen** geht jederzeit ohne PIN.
 
+## Als App auf iPad / iPhone
+
+<img src="docs/app-symbol.png" width="90" align="right" alt="App-Symbol">
+
+Webseite in Safari öffnen → Teilen-Symbol → **Zum Home-Bildschirm**. Auf dem Home-Bildschirm erscheint das Solar-Symbol, der Name ist der unter *Einstellungen → Web* eingestellte Titel (Standard „Solaranlage“). Die Seite öffnet sich dann ohne Safari-Leiste wie eine eigene App. Das Symbol ist fest im Programm eingebaut, es werden keine zusätzlichen Dateien benötigt. Unter Android/Chrome funktioniert das über das Web-App-Manifest genauso.
+
+Wurde die Seite schon früher zum Home-Bildschirm hinzugefügt, das alte Symbol löschen und neu hinzufügen – iOS lädt das Symbol nur beim Hinzufügen.
+
 ## Lastspitzen abfangen (z. B. Heizstab der Wärmepumpe)
 
 ![Lastspitzen abfangen](docs/lastspitzen.png)
@@ -359,11 +367,13 @@ Im Dashboard dann `127.0.0.1`, Port `5502`, Unit-ID `1` eintragen.
 | `solar/internet.py` | Abruf Strompreis, PV-Prognose, Ortssuche |
 | `solar/smart.py` | Smart-Laden: Statistik, Planer, Ausführung |
 | `solar/lastspitze.py` | Verbraucher-Sensoren und Lastspitzen abfangen |
+| `solar/icons.py` | eingebaute App-Symbole (Home-Bildschirm, Browser-Tab) |
 | `solar/webui.py` | Webseite |
 | `tools/` | Simulator, Linux-Dienstvorlage |
 | `docs/` | Screenshots für die README |
 | `tests/` | automatische Sicherheits- und Integrationstests |
 | `tools/dienste_nachbau.py` | Nachbau der Internetdienste für Tests |
+| `tools/symbol_erzeugen.py` | erzeugt App-Symbol, `icon.ico` und `solar/icons.py` neu (braucht Pillow) |
 | `tools/mini_broker.py` | einfacher MQTT-Broker für Tests (`python tools/mini_broker.py 1883`) |
 | `.github/workflows/build-exe.yml` | Build der Windows-exe und Release |
 | `config.json` | wird beim ersten Start neben der exe angelegt |
