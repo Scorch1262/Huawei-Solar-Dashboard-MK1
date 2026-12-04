@@ -419,8 +419,12 @@ class Integration(unittest.TestCase):
         self.assertFalse(r["ok"])                                     # keine Platzhalter
         got.clear()
         collect(15)
-        self.assertEqual(got.get("huawei_solar/akku/soc_pct"), [b""])     # gespeicherter Wert wird gelöscht, sonst nichts
-        self.assertEqual(got.get("huawei_solar/lastspitze/status"), [b""])
+        # Vor der Löschung können noch Werte ankommen, die VOR dem Abwählen gesendet wurden und im
+        # Empfangspuffer lagen (langsame Rechner). Entscheidend: Löschung kommt, danach nichts mehr.
+        for t in ("huawei_solar/akku/soc_pct", "huawei_solar/lastspitze/status"):
+            msgs = got.get(t, [])
+            self.assertIn(b"", msgs, t + ": gespeicherter Wert wurde nicht gelöscht")
+            self.assertEqual(msgs[msgs.index(b""):], [b""], t + ": nach dem Abwählen noch gesendet")
         self.assertIn("huawei_solar/pv/leistung_w", got)
         js = json.loads(got["huawei_solar/json"][-1])
         self.assertNotIn("akku_soc", js)
