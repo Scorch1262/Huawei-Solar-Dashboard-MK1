@@ -173,6 +173,9 @@ canvas{display:block;width:100%;height:100%}
 .vbt{width:100%;border-collapse:collapse;font-size:12.5px}
 .vbt td,.vbt th{padding:5px 6px 5px 0;text-align:left;vertical-align:middle}
 .vbt th{font-size:10.5px;letter-spacing:.1em;text-transform:uppercase;color:var(--dim);font-weight:500}
+.mqcb{width:17px;height:17px;accent-color:var(--amber);cursor:pointer;vertical-align:middle}
+tr.mqoff td{opacity:.45}
+tr.mqoff td:first-child{opacity:1}
 .vbt input,#pk_sensor{width:100%;background:var(--bg2);border:1px solid var(--line2);padding:6px 8px;font-family:var(--mono);
   font-size:12.5px;outline:none;color:var(--txt)}
 .vbt input:focus,#pk_sensor:focus{border-color:var(--amber)}
@@ -492,6 +495,14 @@ input[type=range]:disabled{opacity:.4;cursor:not-allowed}
 <section class="view" id="v-val">
   <div class="panel">
     <div class="ph"><b>Alle Werte &amp; MQTT-Topics</b><span class="r"><input class="search" id="flt" placeholder="Filter …"></span></div>
+    <div class="pb" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding-bottom:0">
+      <span id="mqSum" style="font-family:var(--mono);font-size:12px;color:var(--dim)">–</span>
+      <span style="flex:1"></span>
+      <button class="btn" id="mqAllOn" title="gilt für die gerade angezeigten (gefilterten) Zeilen">Angezeigte senden</button>
+      <button class="btn" id="mqAllOff" title="gilt für die gerade angezeigten (gefilterten) Zeilen">Angezeigte nicht senden</button>
+      <span class="msg" id="mqMsg"></span>
+    </div>
+    <div class="pb" id="mqHint" style="display:none;padding-bottom:0"><div class="note" style="margin:0"></div></div>
     <div class="pb" style="overflow-x:auto"><table class="tbl" id="allTbl"></table></div>
   </div>
 </section>
@@ -1163,21 +1174,69 @@ smLoad(true);
 
 // ---------- Werte-Tabelle ----------
 const GRP={geraet:'Gerät',pv:'PV',wr:'Wechselrichter',akku:'Akku',netz:'Netz',haus:'Haus',steuerung:'Steuerung'};
+const EXTRA_GRP={strompreis:'Strompreis',prognose:'PV-Prognose',smartladen:'Smart-Laden',lastspitze:'Lastspitzen',akku:'Akku',netz:'Netz',json:'Gesamt'};
+const EXTRA_LBL={'strompreis/aktuell_ct':'Strompreis aktuell (Endpreis, ct/kWh)','strompreis/boerse_ct':'Börsenpreis aktuell (ct/kWh)',
+  'strompreis/heute_min_ct':'Preis heute Minimum','strompreis/heute_max_ct':'Preis heute Maximum','strompreis/heute_mittel_ct':'Preis heute Mittel',
+  'prognose/pv_rest_heute_kwh':'PV-Ertrag Rest heute (kWh)','prognose/pv_morgen_kwh':'PV-Ertrag morgen (kWh)',
+  'smartladen/automatik':'Smart-Laden eingeschaltet','smartladen/probebetrieb':'Smart-Laden Probebetrieb','smartladen/laedt':'Lädt gerade aus dem Netz',
+  'smartladen/status':'Smart-Laden Status','smartladen/schnellladen':'Schnellaktion läuft','smartladen/stoerung':'Smart-Laden Störung',
+  'smartladen/geplant_kwh':'Geplante Netzladung (kWh)','smartladen/naechste_ladung':'Nächste geplante Ladung',
+  'lastspitze/funktion':'Lastspitzen eingeschaltet','lastspitze/probebetrieb':'Lastspitzen Probebetrieb','lastspitze/entlaedt':'Fängt gerade eine Lastspitze ab',
+  'lastspitze/leistung_w':'Entladeleistung Lastspitze (W)','lastspitze/status':'Lastspitzen Status','lastspitze/stoerung':'Lastspitzen Störung',
+  'akku/vorhanden':'Akku erkannt','netz/zaehler_vorhanden':'Smart Meter erkannt','json':'Alle Werte als ein JSON-Topic'};
+let MQ=null, MQX=new Set(), mqTimer=null, mqRows=[];
+async function mqLoad(){ try{ const r=await fetch('api/mqtt/auswahl',{cache:'no-store'}); MQ=await r.json();
+  if(!mqTimer) MQX=new Set(MQ.ausgeschlossen); renderAll(); }catch(e){} }
+function mqSave(){ clearTimeout(mqTimer); $('mqMsg').textContent='…'; $('mqMsg').className='msg';
+  mqTimer=setTimeout(async()=>{ try{
+    const r=await fetch('api/mqtt/auswahl',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ausgeschlossen:[...MQX]})});
+    const j=await r.json(); mqTimer=null;
+    $('mqMsg').textContent=j.ok?'✓ gespeichert':'Fehler: '+(j.fehler||''); $('mqMsg').className='msg '+(j.ok?'ok':'err');
+    if(j.ok){ MQX=new Set(j.ausgeschlossen); renderAll(); } }catch(e){ mqTimer=null; $('mqMsg').textContent='Fehler beim Speichern'; $('mqMsg').className='msg err'; } },400); }
+function mqSet(topic,on){ on?MQX.delete(topic):MQX.add(topic); }
 function renderAll(){
   if(!D||!META.length||!$('v-val').classList.contains('on')) return;
   const f=$('flt').value.toLowerCase(), base=D.basis_topic;
-  let h='<tr><th>Gruppe</th><th style="text-align:left">Bezeichnung</th><th>Wert</th><th style="text-align:left">MQTT-Topic</th><th>Register</th></tr>';
+  let h='<tr><th title="per MQTT senden">MQTT</th><th>Gruppe</th><th style="text-align:left">Bezeichnung</th><th>Wert</th><th style="text-align:left">MQTT-Topic</th><th>Register</th></tr>';
+  const rows=[];
   for(const m of META){
     const val=m.group==='geraet'?D.geraet[m.key]:D.werte[m.key];
     const txt=val==null?'–':(typeof val==='number'?nf(val,m.dec)+(m.unit?' '+m.unit:''):val);
-    const line=(GRP[m.group]+' '+m.label+' '+m.topic+' '+txt).toLowerCase();
+    rows.push({topic:m.topic,grp:GRP[m.group],label:m.label,txt,reg:m.reg??'berechnet'});
+  }
+  for(const [t,v] of (MQ?MQ.weitere:[])){
+    const g=EXTRA_GRP[t.split('/')[0]]||'Weitere';
+    const txt=v==null?'–':(typeof v==='boolean'?(v?'ja (1)':'nein (0)'):(typeof v==='number'?nf(v,Number.isInteger(v)?0:2):String(v)));
+    rows.push({topic:t,grp:g,label:EXTRA_LBL[t]||t,txt:(t==='json'&&MQ&&!MQ.json_topic)?'in Einstellungen → MQTT ausgeschaltet':txt,reg:'Programm'});
+  }
+  mqRows=[];
+  for(const r of rows){
+    const line=(r.grp+' '+r.label+' '+r.topic+' '+r.txt).toLowerCase();
     if(f&&!line.includes(f)) continue;
-    h+=`<tr><td class="t">${GRP[m.group]}</td><td class="t" style="color:var(--txt)">${m.label}</td><td>${txt}</td><td style="text-align:left" class="topic">${base}/${m.topic}</td><td>${m.reg??'berechnet'}</td></tr>`;
+    mqRows.push(r.topic);
+    const on=!MQX.has(r.topic);
+    h+=`<tr class="${on?'':'mqoff'}"><td style="text-align:center"><input type="checkbox" class="mqcb" data-t="${esc(r.topic)}" ${on?'checked':''} title="${on?'wird gesendet – zum Abwählen klicken':'wird NICHT gesendet'}"></td>`+
+       `<td class="t">${esc(r.grp)}</td><td class="t" style="color:var(--txt)">${esc(r.label)}</td><td>${esc(String(r.txt))}</td>`+
+       `<td style="text-align:left" class="topic">${on?'':'<s>'}${esc(base)}/${esc(r.topic)}${on?'':'</s>'}</td><td>${r.reg}</td></tr>`;
   }
   $('allTbl').innerHTML=h;
+  $('allTbl').querySelectorAll('.mqcb').forEach(cb=>cb.onchange=()=>{ mqSet(cb.dataset.t,cb.checked);
+    cb.closest('tr').classList.toggle('mqoff',!cb.checked); mqSave(); mqSummary(rows); });
+  mqSummary(rows);
 }
+function mqSummary(rows){
+  const on=rows.filter(r=>!MQX.has(r.topic)).length;
+  $('mqSum').textContent=`${on} von ${rows.length} Werten werden per MQTT gesendet`;
+  const hint=$('mqHint'); let t='';
+  if(MQ&&!MQ.aktiv) t='MQTT ist ausgeschaltet (Einstellungen → MQTT) – die Auswahl wird gespeichert und gilt, sobald MQTT eingeschaltet ist.';
+  else if(MQ&&MQ.retain) t='Abgewählte Werte werden beim Broker gelöscht (leere gespeicherte Nachricht), damit dort kein veralteter Wert stehen bleibt. Abgewählte Werte fehlen auch im JSON-Topic.';
+  hint.style.display=t?'block':'none'; hint.firstElementChild.textContent=t;
+}
+$('mqAllOn').onclick=()=>{ mqRows.forEach(t=>mqSet(t,true)); renderAll(); mqSave(); };
+$('mqAllOff').onclick=()=>{ mqRows.forEach(t=>mqSet(t,false)); renderAll(); mqSave(); };
+setInterval(()=>{ if($('v-val').classList.contains('on')&&!mqTimer) mqLoad(); },10000);
 $('flt').oninput=renderAll;
-document.querySelector('.tab[data-v="val"]').addEventListener('click',renderAll);
+document.querySelector('.tab[data-v="val"]').addEventListener('click',()=>{ renderAll(); mqLoad(); });
 
 // ---------- Verlauf ----------
 document.querySelectorAll('#rng button').forEach(b=>b.onclick=()=>{

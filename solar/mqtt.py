@@ -155,6 +155,7 @@ class MqttPublisher(threading.Thread):
         self._last_sent = {}      # topic -> (payload, zeit)
         self._lock = threading.Lock()
         self._pending = None      # zuletzt übergebene Werte (nur der neueste Stand zählt)
+        self._clear = []          # Topics, deren gespeicherter Wert beim Broker gelöscht werden soll
         self._has_pending = threading.Event()
 
     def stop(self):
@@ -240,7 +241,18 @@ class MqttPublisher(threading.Thread):
             if self._has_pending.is_set():
                 with self._lock:
                     items, self._pending = self._pending, None
+                    clear, self._clear = self._clear, []
                     self._has_pending.clear()
+                for i, sfx in enumerate(clear):
+                    try:
+                        sock.settimeout(10)
+                        self.conn.publish(self._topic(sfx), "", retain=True)
+                        sock.settimeout(0.2)
+                    except (OSError, MqttError):
+                        with self._lock:      # nach dem Neuverbinden erneut versuchen
+                            self._clear = list(dict.fromkeys(clear[i:] + self._clear))
+                            self._has_pending.set()
+                        raise
                 if items:
                     sock.settimeout(10)
                     self._send_items(items)
@@ -263,6 +275,24 @@ class MqttPublisher(threading.Thread):
         return False
 
     # ------------------------------------------------------------------
+    def exclude_topics(self, suffixes, clear_retained=True):
+        """Abgewählte Topics: beim Broker gespeicherten Wert löschen (leere retained-Nachricht)."""
+        with self._lock:
+            for sfx in suffixes:
+                self._last_sent.pop(self._topic(sfx), None)
+            if clear_retained and suffixes:
+                self._clear = list(dict.fromkeys(self._clear + list(suffixes)))
+                self._has_pending.set()
+
+    def forget_topics(self, suffixes):
+        """Wieder gewählte Topics: beim nächsten Durchlauf sicher senden (auch bei „nur Änderungen“)."""
+        with self._lock:
+            for sfx in suffixes:
+                self._last_sent.pop(self._topic(sfx), None)
+
+    def _topic(self, suffix):
+        return f"{self.cfg_getter()['mqtt']['basis_topic'].strip('/')}/{suffix}"
+
     def publish_values(self, items):
         """items: Liste (topic_suffix, wert). Blockiert nie – gesendet wird im MQTT-Thread."""
         with self._lock:
@@ -278,9 +308,10 @@ class MqttPublisher(threading.Thread):
         now = time.time()
         only_changes = c["nur_aenderungen"]
         force = float(c["erzwingen_s"])
+        excluded = set(c.get("ausgeschlossen") or ())   # nochmals beim Senden: Auswahl kann sich gerade geändert haben
         n = 0
         for suffix, val in items:
-            if val is None:
+            if val is None or suffix in excluded:
                 continue
             if isinstance(val, bool):
                 payload = "1" if val else "0"

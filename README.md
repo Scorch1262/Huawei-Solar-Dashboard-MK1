@@ -167,6 +167,14 @@ Werte werden als reine Zahl bzw. Text gesendet (Punkt als Dezimaltrenner).
 | Steuerung | `steuerung/zwang` | Zwangsladen/-entladen | – | berechnet |
 | Steuerung | `steuerung/einspeise_modus` | Wirkleistungsregelung | – | berechnet |
 
+### Welche Werte gesendet werden
+
+Im Reiter **Werte** hat jede Zeile vorne einen Schalter **MQTT**: Haken = wird gesendet, kein Haken = wird nicht gesendet (Topic durchgestrichen). Das gilt für alle Werte – Register- und berechnete Werte ebenso wie Strompreis, PV-Prognose, Smart-Laden, Lastspitzen, „Akku/Zähler erkannt“ und das Gesamt-JSON-Topic. Mit dem Filter lassen sich Gruppen eingrenzen und mit **Angezeigte senden / nicht senden** auf einmal umschalten. Die Auswahl wird sofort gespeichert (`mqtt.ausgeschlossen` in der `config.json`), eine PIN ist dafür nicht nötig.
+
+- Abgewählte Werte fehlen auch im JSON-Topic.
+- Ist „retain“ eingeschaltet, löscht das Programm beim Abwählen den beim Broker gespeicherten Wert (leere retained-Nachricht), damit dort kein veralteter Wert stehen bleibt.
+- Wieder angewählte Werte werden beim nächsten Durchlauf sofort gesendet.
+
 ## Sicherheit
 
 **Ehrlicher Hinweis vorweg:** Keine Software kann eine Fehlsteuerung mit absoluter Sicherheit ausschließen. Dieses Programm ist deshalb so gebaut, dass es **im Zweifel nichts tut** – und dass mehrere voneinander unabhängige Sperren greifen, bevor überhaupt ein Wert in den Wechselrichter geschrieben wird. Die eigenen Schutzfunktionen von Wechselrichter und Akku (Lade-/Entladegrenzen, BMS) bleiben davon unberührt und sind die letzte Sicherung.

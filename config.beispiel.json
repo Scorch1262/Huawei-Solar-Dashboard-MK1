@@ -22,7 +22,8 @@
     "retain": true,
     "nur_aenderungen": false,
     "erzwingen_s": 60,
-    "json_topic": true
+    "json_topic": true,
+    "ausgeschlossen": []
   },
   "steuerung": {
     "aktiv": false,

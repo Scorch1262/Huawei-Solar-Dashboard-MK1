@@ -375,5 +375,65 @@ class Integration(unittest.TestCase):
         self.assertEqual(m["display"], "standalone")
         self.assertEqual({i["sizes"] for i in m["icons"]}, {"192x192", "512x512"})
 
+    def test_9f_mqtt_auswahl_je_wert(self):
+        import socket as _s
+        import struct
+        # eigener Abonnent auf alle Topics des Programms
+        c = _s.create_connection(("127.0.0.1", self.broker.port), timeout=5)
+
+        def enc(x):
+            b = x.encode()
+            return struct.pack(">H", len(b)) + b
+        body = enc("MQTT") + bytes([4, 2]) + struct.pack(">H", 60) + enc("testsub")
+        c.sendall(b"\x10" + bytes([len(body)]) + body)
+        c.recv(4)
+        self.addCleanup(c.close)
+        body = struct.pack(">H", 1) + enc("huawei_solar/#") + b"\x00"
+        c.sendall(b"\x82" + bytes([len(body)]) + body)
+        got = {}
+        buf = b""
+        sys.path.insert(0, ROOT)
+        from solar.mqtt import parse_packets, parse_publish
+
+        def collect(sec):
+            nonlocal buf
+            end = time.time() + sec
+            c.settimeout(0.5)
+            while time.time() < end:
+                try:
+                    buf += c.recv(65536)
+                except _s.timeout:
+                    continue
+                pk, buf = parse_packets(buf)
+                for head, b in pk:
+                    if head >> 4 == 3:
+                        tp, pl, _q, _p = parse_publish(head, b)
+                        got.setdefault(tp, []).append(pl)
+        collect(12)
+        self.assertIn("huawei_solar/akku/soc_pct", got)
+        self.assertIn("huawei_solar/pv/leistung_w", got)
+        # abwählen: SOC und Lastspitzen-Status
+        _, r = self.post("/api/mqtt/auswahl", {"ausgeschlossen": ["akku/soc_pct", "lastspitze/status"]})
+        self.assertTrue(r["ok"], r)
+        _, r = self.post("/api/mqtt/auswahl", {"ausgeschlossen": ["akku/#"]})
+        self.assertFalse(r["ok"])                                     # keine Platzhalter
+        got.clear()
+        collect(15)
+        self.assertEqual(got.get("huawei_solar/akku/soc_pct"), [b""])     # gespeicherter Wert wird gelöscht, sonst nichts
+        self.assertEqual(got.get("huawei_solar/lastspitze/status"), [b""])
+        self.assertIn("huawei_solar/pv/leistung_w", got)
+        js = json.loads(got["huawei_solar/json"][-1])
+        self.assertNotIn("akku_soc", js)
+        self.assertIn("pv_leistung", js)
+        a = self.get("/api/mqtt/auswahl")
+        self.assertEqual(a["ausgeschlossen"], ["akku/soc_pct", "lastspitze/status"])
+        self.assertIn("lastspitze/status", [t for t, _v in a["weitere"]])
+        # wieder anwählen -> wird wieder gesendet
+        _, r = self.post("/api/mqtt/auswahl", {"ausgeschlossen": []})
+        self.assertTrue(r["ok"])
+        got.clear()
+        collect(12)
+        self.assertTrue(any(p for p in got.get("huawei_solar/akku/soc_pct", [])))
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

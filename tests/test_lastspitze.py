@@ -319,5 +319,37 @@ class Verlauf(unittest.TestCase):
         sh._record()                                 # darf keine Ausnahme werfen
 
 
+class MqttAuswahl(unittest.TestCase):
+    def test_bereinigen(self):
+        import app
+        self.assertEqual(app.clean_excluded([" akku/soc_pct/ ", "json", "json"]), ["akku/soc_pct", "json"])
+        self.assertEqual(app.clean_excluded(None), [])
+        for bad in ("x", ["a/#"], ["a/+/b"], [""], [1], ["x" * 200], ["a"] * 0 + ["ok"] * 1 + [None]):
+            self.assertIsNone(app.clean_excluded(bad), bad)
+
+    def test_filter_und_json(self):
+        import app
+
+        class M:
+            def publish_values(self, items):
+                self.items = dict(items)
+        m = M()
+        cfg = app.copy.deepcopy(app.DEFAULT_CONFIG)
+        cfg["mqtt"]["aktiv"] = True
+        cfg["mqtt"]["ausgeschlossen"] = ["akku/soc_pct", "akku/vorhanden"]
+        old = (app.mqtt, app.CONFIG, app.smart, app.peak)
+        try:
+            app.mqtt, app.CONFIG, app.smart, app.peak = m, cfg, None, None
+            app.on_new_values({"akku_soc": 55.0, "pv_leistung": 1200, "_akku": True, "_zaehler": False}, {"modell": "X"})
+        finally:
+            app.mqtt, app.CONFIG, app.smart, app.peak = old
+        self.assertNotIn("akku/soc_pct", m.items)
+        self.assertNotIn("akku/vorhanden", m.items)
+        self.assertIn("pv/leistung_w", m.items)
+        js = __import__("json").loads(m.items["json"])
+        self.assertNotIn("akku_soc", js)
+        self.assertEqual(js["pv_leistung"], 1200)
+
+
 if __name__ == "__main__":
     unittest.main()

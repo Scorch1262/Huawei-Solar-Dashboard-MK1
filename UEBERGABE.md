@@ -49,6 +49,12 @@ Technische Notizen für die Weiterentwicklung.
 - Diagramm (ab v1.5.1): `PeakHistory` sammelt je 15-s-Raster `[t, Verbraucher max, Entladung max, Probebetrieb-Ziel max, Restbezug max, SOC]`, 24 h, Speichern alle 5 min und beim Beenden (`daten/lastspitze_verlauf.json`). `_record()` läuft nach jedem Regelschritt in `try/except` – Fehler dort dürfen die Regelung nie beeinflussen. Restbezug = max(0, W − max(0, netz_leistung)) (Kaskade: Abgabe des Huawei-Zweigs fließt in den Verbraucher). `GET /api/lastspitze/verlauf?h=` verdichtet auf ≤ 1500 Punkte mit Höchstwerten. Ausblendungen in `localStorage['hsd_lastspitze_aus']`.
 - Tests: `tests/test_lastspitze.py` (u. a. 20.000 Zufallsfälle: P nie > W − Reserve), Integrationstests 9c/9d über `tools/mini_broker.py`.
 
+## MQTT-Auswahl je Wert (ab v1.5.3)
+- `mqtt.ausgeschlossen`: Liste von Topic-Endungen (ohne Basis-Topic), geprüft mit `clean_excluded()` (keine `#`/`+`, ≤ 120 Zeichen, ≤ 1000 Einträge). Nicht in `RULES` → das Einstellungsformular kann sie nicht überschreiben. Gesetzt nur über `POST /api/mqtt/auswahl` (ohne PIN, betrifft keine Anlagensteuerung).
+- `on_new_values()` filtert die Liste und entfernt abgewählte Schlüssel aus dem JSON-Topic (`KEY_TOPIC`); `MqttPublisher._send_items()` filtert beim Senden nochmals (Wertepaket kann vor der Änderung entstanden sein).
+- Abgewählt → `exclude_topics()`: leere retained-Nachricht (nur wenn retain an), bei Verbindungsfehler nach dem Neuverbinden wiederholt. Wieder gewählt → `forget_topics()` leert den „nur Änderungen“-Speicher.
+- `LAST_EXTRA` (immer befüllt, auch ohne MQTT) liefert die Nicht-Register-Topics für die Werte-Tabelle (`GET /api/mqtt/auswahl`).
+
 ## App-Symbol / Web-App (ab v1.5.2)
 - `solar/icons.py` enthält die PNGs als Base64 (152, 167, 180, 192, 512 px, Favicon 64 px), ohne Transparenz (iOS füllt sonst schwarz). Ausgeliefert unter `/apple-touch-icon.png`, `/apple-touch-icon-precomposed.png`, `/icon-*.png`, `/favicon.png`, `/favicon.ico`, Cache 7 Tage. `/manifest.webmanifest` (standalone, Name = Titel aus den Einstellungen).
 - Neu erzeugen: `python tools/symbol_erzeugen.py` (Pillow) – schreibt auch `icon.ico` (exe-Symbol) neu.

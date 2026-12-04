@@ -34,7 +34,7 @@ from solar.lastspitze import MAX_SENSORS, PeakHistory, PeakShaver, SensorStore
 from solar.webui import PAGE
 
 APP_NAME = "Huawei-Solar-Dashboard-MK1"
-APP_VERSION = "1.5.2"
+APP_VERSION = "1.5.3"
 
 
 def base_dir():
@@ -60,7 +60,8 @@ DEFAULT_CONFIG = {
                        "timeout_s": 15, "verbindungs_pause_s": 1.5},
     "mqtt": {"aktiv": False, "host": "", "port": 1883, "benutzer": "", "passwort": "",
              "client_id": "huawei-solar-dashboard", "basis_topic": "huawei_solar",
-             "retain": True, "nur_aenderungen": False, "erzwingen_s": 60, "json_topic": True},
+             "retain": True, "nur_aenderungen": False, "erzwingen_s": 60, "json_topic": True,
+             "ausgeschlossen": []},     # Topic-Endungen, die NICHT gesendet werden
     "steuerung": {"aktiv": False, "pin": "", "geraet_sn": "", "geraet_modell": "", "einspeisung_erlaubt": False},
     "smart": {"aktiv": False, "preis_max_ct": 10, "ziel_soc": 80,
               "ladeleistung_w": 3000, "pv_vertrauen_pct": 80, "horizont_h": 24,
@@ -226,6 +227,24 @@ def merge(dst, src):
             dst[k] = v
 
 
+def clean_excluded(lst):
+    """Liste der nicht zu sendenden Topic-Endungen prüfen; None = ungültig."""
+    if lst is None:
+        return []
+    if not isinstance(lst, list) or len(lst) > 1000:
+        return None
+    out = []
+    for t in lst:
+        if not isinstance(t, str):
+            return None
+        t = t.strip().strip("/")
+        if not t or len(t) > 120 or any(c in t for c in "#+\0"):
+            return None
+        if t not in out:
+            out.append(t)
+    return sorted(out)
+
+
 def validate_verbraucher(lst):
     """Liefert (bereinigte Liste, True) oder (Fehlertext, False)."""
     if lst is None:
@@ -348,6 +367,12 @@ def validate(cfg):
         errors.append("MQTT → Basis-Topic darf weder leer sein noch # oder + enthalten")
         t = DEFAULT_CONFIG["mqtt"]["basis_topic"]
     out["mqtt"]["basis_topic"] = t
+    aus = clean_excluded(out["mqtt"].get("ausgeschlossen"))
+    if aus is None:
+        errors.append("MQTT → Auswahl der Werte ungültig")
+        out["mqtt"]["ausgeschlossen"] = []
+    else:
+        out["mqtt"]["ausgeschlossen"] = aus
     vb, ok_vb = validate_verbraucher(out.get("verbraucher"))
     if not ok_vb:
         errors.append("Verbraucher-Sensoren: " + vb)
@@ -397,15 +422,15 @@ for key, unit, label, group, topic in DERIVED:
 GROUP_ORDER = {"geraet": 0, "pv": 1, "wr": 2, "akku": 3, "netz": 4, "haus": 5, "steuerung": 6}
 META.sort(key=lambda m: (GROUP_ORDER[m["group"]], m["reg"] if m["reg"] is not None else 99999))
 TOPICS = [(m["key"], m["topic"], m["group"] in STATIC_GROUPS) for m in META]
+META_TOPICS = {m["topic"] for m in META}
+KEY_TOPIC = {m["key"]: m["topic"] for m in META}
+LAST_EXTRA = []
 
 
 def on_new_values(values, static):
     """Wird nach jeder erfolgreichen Abfrage aufgerufen -> MQTT."""
-    if not mqtt:
-        return
+    global LAST_EXTRA
     cfg = get_config()["mqtt"]
-    if not cfg["aktiv"]:
-        return
     items = []
     for key, topic, is_static in TOPICS:
         val = static.get(key) if is_static else values.get(key)
@@ -432,9 +457,15 @@ def on_new_values(values, static):
             log(f"Smart-Laden MQTT: {e}")
     items.append(("akku/vorhanden", bool(values.get("_akku"))))
     items.append(("netz/zaehler_vorhanden", bool(values.get("_zaehler"))))
-    if cfg["json_topic"]:
-        data = {k: v for k, v in values.items() if not k.startswith("_")}
-        data.update({k: v for k, v in static.items()})
+    excluded = set(cfg["ausgeschlossen"])
+    # Für die Werte-Tabelle: alles, was nicht aus der Registerliste kommt (immer, auch ohne MQTT)
+    LAST_EXTRA = [(t, v) for t, v in items if t not in META_TOPICS] + [("json", "(alle Werte als JSON)")]
+    if not mqtt or not cfg["aktiv"]:
+        return
+    items = [(t, v) for t, v in items if t not in excluded]
+    if cfg["json_topic"] and "json" not in excluded:
+        data = {k: v for k, v in values.items() if not k.startswith("_") and KEY_TOPIC.get(k) not in excluded}
+        data.update({k: v for k, v in static.items() if KEY_TOPIC.get(k) not in excluded})
         data["zeit"] = int(time.time())
         items.append(("json", json.dumps(data, ensure_ascii=False, separators=(",", ":"))))
     mqtt.publish_values(items)
@@ -537,6 +568,12 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, {"config": cfg, "datei": CONFIG_PATH,
                                     "erkannt": {"modell": static.get("modell"), "seriennummer": static.get("seriennummer"),
                                                 "modell_ok": model_ok(static.get("modell")), "verbunden": st["verbunden"]}})
+        if p == "/api/mqtt/auswahl":
+            c = get_config()["mqtt"]
+            return self._send(200, {"ausgeschlossen": c["ausgeschlossen"], "aktiv": c["aktiv"], "retain": c["retain"],
+                                    "json_topic": c["json_topic"],
+                                    "weitere": [[t, v if isinstance(v, (int, float, str, bool)) or v is None else str(v)]
+                                                for t, v in LAST_EXTRA]})
         if p == "/api/lastspitze/verlauf":
             try:
                 h = min(24.0, max(0.5, float(parse_qs(u.query).get("h", ["6"])[0])))
@@ -599,6 +636,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, _smart_preview(data))
         if p == "/api/smart":
             return self._send(200, _smart_save(self, data))
+        if p == "/api/mqtt/auswahl":
+            return self._send(200, _mqtt_selection_save(self, data))
         if p == "/api/lastspitze":
             return self._send(200, _peak_save(self, data))
         if p == "/api/lastspitze/quittieren":
@@ -854,6 +893,30 @@ def _quick(handler, data):
     except (ControlError, ModbusError, OSError) as e:
         return {"ok": False, "fehler": str(e)}
     return {"ok": True, "zustand": smart.quick_state()}
+
+
+def _mqtt_selection_save(handler, data):
+    """Auswahl, welche Werte per MQTT gesendet werden. Betrifft keine Anlagensteuerung -> keine PIN."""
+    global CONFIG
+    aus = clean_excluded(data.get("ausgeschlossen"))
+    if aus is None:
+        return {"ok": False, "fehler": "ungültige Auswahl"}
+    with _cfg_lock:
+        old = set(CONFIG["mqtt"]["ausgeschlossen"])
+        new = copy.deepcopy(CONFIG)
+        new["mqtt"]["ausgeschlossen"] = aus
+        CONFIG = new
+    save_config()
+    added, removed = sorted(set(aus) - old), sorted(old - set(aus))
+    if mqtt is not None:
+        # Gespeicherte (retained) Werte abgewählter Topics beim Broker löschen, wieder gewählte sofort neu senden
+        mqtt.exclude_topics(added, clear_retained=get_config()["mqtt"]["retain"])
+        mqtt.forget_topics(removed)
+    if added or removed:
+        log(f"MQTT-Auswahl geändert von {handler.client_address[0]}: "
+            + ", ".join(([f"{len(added)} abgewählt"] if added else []) + ([f"{len(removed)} wieder gewählt"] if removed else []))
+            + f" – {len(aus)} Werte werden nicht gesendet")
+    return {"ok": True, "ausgeschlossen": aus}
 
 
 def _peak_scharf(c):
